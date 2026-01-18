@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import { Infrastructure, Train } from '../types';
 
 interface Props {
@@ -15,10 +15,100 @@ const TrackVisualization: React.FC<Props> = ({
   onPositionUpdate
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [draggedTrain, setDraggedTrain] = useState<string | null>(null);
+  const [hoveredTrain, setHoveredTrain] = useState<string | null>(null);
 
   useEffect(() => {
     drawVisualization();
-  }, [infrastructure, trains, selectedTrain]);
+  }, [infrastructure, trains, selectedTrain, hoveredTrain]);
+
+  const handleCanvasClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+
+    // Check if clicked on a train
+    const { tracks } = infrastructure;
+    trains.forEach(train => {
+      if (!train.current_track_id && !train.current_station_id) return;
+
+      const track = tracks.find(t => 
+        t.id === train.current_track_id || 
+        t.start_station_id === train.current_station_id ||
+        t.end_station_id === train.current_station_id
+      );
+
+      if (!track) return;
+
+      const trackIndex = tracks.indexOf(track);
+      const trackY = 100 + trackIndex * 80;
+      
+      let trainX: number;
+      if (train.current_station_id) {
+        const isAtStart = track.start_station_id === train.current_station_id;
+        trainX = isAtStart ? 100 : 1100;
+      } else {
+        trainX = 100 + (1000 * train.progress_on_track);
+      }
+
+      // Check if click is within train bounds
+      if (Math.abs(x - trainX) < 20 && Math.abs(y - trackY) < 15) {
+        console.log('Clicked train:', train.id);
+        // You can add train selection or info popup here
+      }
+    });
+  };
+
+  const handleMouseMove = (event: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+
+    // Check if hovering over a train
+    const { tracks } = infrastructure;
+    let foundHover = false;
+    
+    trains.forEach(train => {
+      if (!train.current_track_id && !train.current_station_id) return;
+
+      const track = tracks.find(t => 
+        t.id === train.current_track_id || 
+        t.start_station_id === train.current_station_id ||
+        t.end_station_id === train.current_station_id
+      );
+
+      if (!track) return;
+
+      const trackIndex = tracks.indexOf(track);
+      const trackY = 100 + trackIndex * 80;
+      
+      let trainX: number;
+      if (train.current_station_id) {
+        const isAtStart = track.start_station_id === train.current_station_id;
+        trainX = isAtStart ? 100 : 1100;
+      } else {
+        trainX = 100 + (1000 * train.progress_on_track);
+      }
+
+      if (Math.abs(x - trainX) < 20 && Math.abs(y - trackY) < 15) {
+        setHoveredTrain(train.id);
+        foundHover = true;
+        canvas.style.cursor = 'pointer';
+      }
+    });
+
+    if (!foundHover) {
+      setHoveredTrain(null);
+      canvas.style.cursor = 'default';
+    }
+  };
 
   const drawVisualization = () => {
     const canvas = canvasRef.current;
@@ -135,6 +225,10 @@ const TrackVisualization: React.FC<Props> = ({
       if (selectedTrain === train.id) {
         trainColor = '#f39c12'; // highlight selected
       }
+      
+      if (hoveredTrain === train.id) {
+        trainColor = '#3498db'; // highlight hovered
+      }
 
       // Train body
       ctx.fillStyle = trainColor;
@@ -197,7 +291,19 @@ const TrackVisualization: React.FC<Props> = ({
       <canvas
         ref={canvasRef}
         className="track-canvas"
+        onClick={handleCanvasClick}
+        onMouseMove={handleMouseMove}
+        style={{ cursor: hoveredTrain ? 'pointer' : 'default' }}
       />
+      {hoveredTrain && (
+        <div className="train-tooltip">
+          <strong>{trains.find(t => t.id === hoveredTrain)?.name}</strong>
+          <br />
+          Speed: {Math.round(trains.find(t => t.id === hoveredTrain)?.speed || 0)} km/h
+          <br />
+          Priority: {trains.find(t => t.id === hoveredTrain)?.priority}
+        </div>
+      )}
       <div className="canvas-info">
         <p>Live positions update automatically via WebSocket.</p>
       </div>

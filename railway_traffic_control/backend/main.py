@@ -111,6 +111,22 @@ async def update_train_position(train_id: str, position_data: dict):
     
     return {"success": False, "error": "Train not found"}
 
+@app.post("/api/trains/{train_id}/speed")
+async def update_train_speed(train_id: str, speed_data: dict):
+    """Update train speed"""
+    success = controller.update_train_speed(train_id, speed_data.get("speed", 0.0))
+    
+    if success:
+        await manager.broadcast({
+            "type": "train_speed_update",
+            "train_id": train_id,
+            "speed": speed_data.get("speed"),
+            "timestamp": datetime.now().isoformat()
+        })
+        return {"success": True}
+    
+    return {"success": False, "error": "Train not found"}
+
 @app.get("/api/conflicts")
 async def get_conflicts():
     """Get current and predicted conflicts"""
@@ -128,6 +144,9 @@ async def websocket_endpoint(websocket: WebSocket):
     await manager.connect(websocket)
     try:
         while True:
+            # Simulate train movement
+            controller.simulate_train_movement()
+            
             # Send periodic updates
             data = {
                 "type": "status_update",
@@ -136,7 +155,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 "timestamp": datetime.now().isoformat()
             }
             await websocket.send_text(json.dumps(data))
-            await asyncio.sleep(2)  # Update every 2 seconds
+            await asyncio.sleep(0.5)  # Update every 500ms for smooth animation
             
     except WebSocketDisconnect:
         manager.disconnect(websocket)

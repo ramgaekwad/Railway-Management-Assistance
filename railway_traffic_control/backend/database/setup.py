@@ -2,8 +2,8 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import List, Tuple
 
-from ..models.infrastructure import Station, Track, Junction, Platform, TrackType
-from ..models.trains import Train, TrainType
+from models.infrastructure import Station, Track, Junction, Platform, TrackType
+from models.trains import Train, TrainType
 
 def init_database():
     """Initialize SQLite database with tables"""

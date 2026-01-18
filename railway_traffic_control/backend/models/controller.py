@@ -124,6 +124,35 @@ class SectionController:
             return True
         return False
     
+    def update_train_speed(self, train_id: str, speed: float) -> bool:
+        """Update train speed"""
+        if train_id in self.trains:
+            train = self.trains[train_id]
+            train.speed = min(speed, train.max_speed)  # Don't exceed max speed
+            logger.info(f"Updated speed for train {train_id}: {speed} km/h")
+            return True
+        return False
+    
+    def simulate_train_movement(self):
+        """Simulate realistic train movement"""
+        for train in self.trains.values():
+            if train.speed > 0:
+                # Move train along track
+                train.progress_on_track += (train.speed / 120.0) * 0.002  # Scale movement
+                
+                # Wrap around or change tracks
+                if train.progress_on_track >= 1.0:
+                    train.progress_on_track = 0.0
+                    # Randomly adjust speed
+                    import random
+                    train.speed = random.uniform(train.speed * 0.8, min(train.max_speed, train.speed * 1.2))
+                    
+                # Update current track if needed
+                if not train.current_track_id and len(self.tracks) > 0:
+                    # Assign to first available track
+                    train.current_track_id = list(self.tracks.keys())[0]
+                    train.current_station_id = None
+    
     def detect_conflicts(self) -> List[Dict]:
         """Detect potential train conflicts"""
         conflicts = []
