@@ -1,7 +1,14 @@
-import axios from 'axios';
-import { Infrastructure, Train, Conflict } from '../types';
+import axios from "axios";
+import {
+  Infrastructure,
+  Train,
+  Conflict,
+  WorldState,
+  TimeScale,
+  WeatherType,
+} from "../types";
 
-const API_BASE = 'http://localhost:8000/api';
+const API_BASE = "http://localhost:8000/api";
 
 export class RailwayAPI {
   static async getInfrastructure(): Promise<Infrastructure> {
@@ -24,12 +31,99 @@ export class RailwayAPI {
     return response.data;
   }
 
-  static async updateTrainPosition(trainId: string, position: any): Promise<void> {
+  static async updateTrainPosition(
+    trainId: string,
+    position: any,
+  ): Promise<void> {
     await axios.post(`${API_BASE}/trains/${trainId}/update_position`, position);
   }
 
   static async getSchedules(): Promise<any[]> {
     const response = await axios.get(`${API_BASE}/schedules`);
+    return response.data;
+  }
+
+  static async addTrain(trainData: any): Promise<any> {
+    const response = await axios.post(`${API_BASE}/trains/add`, trainData);
+    return response.data;
+  }
+
+  static async startTrain(trainId: string): Promise<any> {
+    const response = await axios.post(`${API_BASE}/trains/${trainId}/start`);
+    return response.data;
+  }
+
+  static async stopTrain(trainId: string): Promise<any> {
+    const response = await axios.post(`${API_BASE}/trains/${trainId}/stop`);
+    return response.data;
+  }
+
+  static async deleteTrain(trainId: string): Promise<any> {
+    const response = await axios.delete(`${API_BASE}/trains/${trainId}`);
+    return response.data;
+  }
+
+  static async startAllTrains(): Promise<any> {
+    const response = await axios.post(`${API_BASE}/simulation/start-all`);
+    return response.data;
+  }
+
+  static async stopAllTrains(): Promise<any> {
+    const response = await axios.post(`${API_BASE}/simulation/stop-all`);
+    return response.data;
+  }
+
+  static async emergencyStop(): Promise<any> {
+    const response = await axios.post(`${API_BASE}/simulation/emergency-stop`);
+    return response.data;
+  }
+
+  static async resetSimulation(): Promise<any> {
+    const response = await axios.post(`${API_BASE}/simulation/reset`);
+    return response.data;
+  }
+
+  // ============================================
+  // World Simulation API (Transport Fever 2 style)
+  // ============================================
+
+  static async getWorldState(): Promise<WorldState> {
+    const response = await axios.get(`${API_BASE}/world`);
+    return response.data;
+  }
+
+  static async setTimeScale(scale: TimeScale): Promise<any> {
+    const response = await axios.post(`${API_BASE}/world/time-scale`, {
+      scale,
+    });
+    return response.data;
+  }
+
+  static async pauseSimulation(): Promise<any> {
+    const response = await axios.post(`${API_BASE}/world/pause`);
+    return response.data;
+  }
+
+  static async resumeSimulation(): Promise<any> {
+    const response = await axios.post(`${API_BASE}/world/resume`);
+    return response.data;
+  }
+
+  static async setWeather(
+    weather: WeatherType,
+    temperature?: number,
+  ): Promise<any> {
+    const response = await axios.post(`${API_BASE}/world/weather`, {
+      weather,
+      temperature,
+    });
+    return response.data;
+  }
+
+  static async getTrainPhysics(trainId: string): Promise<any> {
+    const response = await axios.get(
+      `${API_BASE}/world/train/${trainId}/physics`,
+    );
     return response.data;
   }
 }
