@@ -6,7 +6,7 @@ interface Props {
   recommendations: any[];
 }
 
-const ConflictAlerts: React.FC<Props> = ({ conflicts, recommendations }) => {
+const ConflictAlerts: React.FC<Props> = ({ conflicts }) => {
   return (
     <div className="conflict-alerts">
       <h3>

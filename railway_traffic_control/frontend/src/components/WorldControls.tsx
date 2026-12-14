@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { WorldState, TimeScale, WeatherType } from '../types';
 
 interface WorldControlsProps {

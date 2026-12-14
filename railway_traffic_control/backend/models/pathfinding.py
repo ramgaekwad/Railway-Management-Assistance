@@ -44,14 +44,15 @@ class PathSegment:
     """A segment of a path through the network"""
     track_id: str
     block_section_ids: List[str]
-    start_position: float  # km from track start
-    end_position: float    # km from track start
+    start_position: float  # metres from track start
+    end_position: float    # metres from track start
     direction: str         # "forward" or "reverse"
     entry_signal_id: Optional[str] = None
     exit_signal_id: Optional[str] = None
     max_speed: float = 0.0
     electrification: Optional[str] = None
     length: float = 0.0
+    block_lengths: List[float] = field(default_factory=list)
     
     def to_dict(self) -> Dict:
         return {
@@ -185,15 +186,15 @@ class InfrastructureGraph:
             "length": track.length,
             "max_speed": track.max_speed,
             "track_type": track.track_type,
-            "electrification": getattr(track, 'electrification', None),
+            "electrification": getattr(track, 'electrification', None) or getattr(track, 'electrification_type', None),
             "block_sections": [bs.id for bs in (block_sections or [])],
-            "bidirectional": track.double_line
+            "bidirectional": track.double_line or track.direction == "bidirectional"
         }
         
         self.edges[from_node][to_node] = edge_info
         
         # Add reverse edge if bidirectional
-        if track.double_line:
+        if track.double_line or track.direction == "bidirectional":
             if to_node not in self.edges:
                 self.edges[to_node] = {}
             self.edges[to_node][from_node] = edge_info.copy()
@@ -265,7 +266,7 @@ class Pathfinder:
         """
         Find a path from origin to destination.
         
-        Uses A* algorithm with constraint checking.
+        Uses Dijkstra's algorithm with constraint checking.
         """
         if origin not in self.graph.nodes:
             return PathfindingResult(
@@ -282,8 +283,9 @@ class Pathfinder:
         avoid_blocks = avoid_blocks or set()
         constraints = constraints or []
         
-        # A* pathfinding
-        open_set = [(0, origin, [])]  # (cost, node, path)
+        # Station coordinates are schematic, so use Dijkstra (zero heuristic).
+        open_set = [(0, origin, [])]
+        best = {origin: 0}
         visited = set()
         alternatives = []
         blocked_sections = []
@@ -333,9 +335,10 @@ class Pathfinder:
                 
                 # Calculate cost
                 edge_cost = edge_info["length"]
-                heuristic = self._heuristic(neighbor, destination)
-                total_cost = cost + edge_cost + heuristic
-                
+                total_cost = cost + edge_cost
+                if total_cost >= best.get(neighbor, math.inf):
+                    continue
+                best[neighbor] = total_cost
                 new_path = path + [(current, neighbor, edge_info)]
                 heappush(open_set, (total_cost, neighbor, new_path))
         
@@ -344,19 +347,47 @@ class Pathfinder:
             blocked_sections=blocked_sections,
             constraint_violations=["No valid path found"]
         )
-    
-    def _heuristic(self, node_id: str, destination: str) -> float:
-        """A* heuristic - straight line distance if positions available"""
-        node = self.graph.nodes.get(node_id, {})
-        dest = self.graph.nodes.get(destination, {})
-        
-        node_pos = node.get("position")
-        dest_pos = dest.get("position")
-        
-        if node_pos and dest_pos:
-            return math.sqrt((node_pos[0] - dest_pos[0])**2 + (node_pos[1] - dest_pos[1])**2)
-        
-        return 0.0
+
+    def find_k_paths(
+        self,
+        origin: str,
+        destination: str,
+        rolling_stock: RollingStock = None,
+        avoid_blocks: Set[str] = None,
+        k: int = 3,
+    ) -> List[PathfindingResult]:
+        """Find up to k distinct simple paths ordered by total distance."""
+        base_avoid = set(avoid_blocks or set())
+        results: List[PathfindingResult] = []
+        seen_signatures: Set[Tuple[str, ...]] = set()
+        candidates: List[Tuple[float, PathfindingResult]] = []
+
+        first = self.find_path(origin, destination, rolling_stock=rolling_stock, avoid_blocks=base_avoid)
+        if first.status != PathfindingStatus.SUCCESS or not first.path:
+            return results
+        results.append(first)
+        seen_signatures.add(tuple(s.track_id for s in first.path))
+
+        for _ in range(1, k):
+            last_path = results[-1].path
+            for seg in last_path:
+                if not seg.block_section_ids:
+                    continue
+                alt_avoid = set(base_avoid)
+                alt_avoid.update(seg.block_section_ids)
+                alt = self.find_path(origin, destination, rolling_stock=rolling_stock, avoid_blocks=alt_avoid)
+                if alt.status == PathfindingStatus.SUCCESS and alt.path:
+                    sig = tuple(s.track_id for s in alt.path)
+                    if sig not in seen_signatures:
+                        seen_signatures.add(sig)
+                        candidates.append((alt.total_distance, alt))
+            if not candidates:
+                break
+            candidates.sort(key=lambda item: item[0])
+            _, best_alt = candidates.pop(0)
+            results.append(best_alt)
+
+        return results
     
     def _check_rolling_stock_constraints(self, edge_info: Dict, 
                                          rolling_stock: RollingStock,
@@ -386,12 +417,19 @@ class Pathfinder:
         for from_node, to_node, edge_info in path:
             track = self.graph.tracks.get(edge_info["track_id"])
             
+            reverse = track.start_station_id != from_node
+            blocks = edge_info["block_sections"]
+            lengths = [self.graph.block_sections[b].length for b in blocks]
+            if lengths:
+                # The last block includes the station approach in the demo.
+                lengths[-1] = track.length - sum(lengths[:-1])
             segment = PathSegment(
+                block_lengths=lengths[::-1] if reverse else lengths,
                 track_id=edge_info["track_id"],
-                block_section_ids=edge_info.get("block_sections", []),
-                start_position=0.0,
-                end_position=edge_info.get("length", 0.0),
-                direction="forward",
+                block_section_ids=blocks[::-1] if reverse else blocks,
+                start_position=track.length if reverse else 0.0,
+                end_position=0.0 if reverse else track.length,
+                direction="reverse" if reverse else "forward",
                 max_speed=edge_info.get("max_speed", 0.0),
                 electrification=edge_info.get("electrification"),
                 length=edge_info.get("length", 0.0)
@@ -413,7 +451,7 @@ class Pathfinder:
                 speed_ms = segment.max_speed / 3.6  # Convert km/h to m/s
             
             if speed_ms > 0:
-                total_time += (segment.length * 1000) / speed_ms  # length in km, need meters
+                total_time += segment.length / speed_ms
         
         return total_time
 

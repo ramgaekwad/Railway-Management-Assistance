@@ -13,12 +13,10 @@ class TrainType(Enum):
     MAIL_EXPRESS = "mail_express"
 
 class TrainStatus(Enum):
-    ON_TIME = "on_time"
-    DELAYED = "delayed"
-    EARLY = "early"
-    CANCELLED = "cancelled"
+    STOPPED = "stopped"
     RUNNING = "running"
-    STATIONED = "stationed"
+    EMERGENCY_STOP = "emergency_stop"
+    ARRIVED = "arrived"
 
 class TractionType(Enum):
     DIESEL = "diesel"
@@ -148,11 +146,12 @@ class Train:
     current_station_id: Optional[str] = None
     current_track_id: Optional[str] = None
     current_block_section_id: Optional[str] = None
+    occupied_block_ids: List[str] = field(default_factory=list)
     progress_on_track: float = 0.0  # 0.0 to 1.0
     speed: float = 0.0  # km/h
-    status: TrainStatus = TrainStatus.ON_TIME
+    status: TrainStatus = TrainStatus.STOPPED
     delay_minutes: int = 0
-    max_speed: int = 120  # km/h
+    max_speed: float = 120  # km/h
     length: float = 200.0  # meters
     
     # Realistic physics
@@ -193,6 +192,16 @@ class Train:
     brake_percentage: float = 100.0
     adhesion_factor: float = 1.0  # weather dependent
     
+    train_number: Optional[str] = None
+    rolling_stock_id: Optional[str] = None
+    allocated_platform_id: Optional[str] = None
+    leg_index: int = 0
+    dwell_remaining: float = 0.0
+    target_speed: Optional[float] = None
+    tail_overhang_m: float = 0.0
+    tail_arrival_track_id: Optional[str] = None
+    tail_arrival_forward: bool = True
+
     def calculate_acceleration(self, gradient: float = 0.0, weather_factor: float = 1.0) -> float:
         """Calculate realistic acceleration considering physics"""
         # F = ma, considering gradient and adhesion
@@ -265,10 +274,12 @@ class Train:
             "id": self.id,
             "name": self.name,
             "type": self.train_type.value,
+            "train_number": self.train_number,
             "priority": self.priority,
             "current_station_id": self.current_station_id,
             "current_track_id": self.current_track_id,
             "current_block_section_id": self.current_block_section_id,
+            "occupied_block_ids": self.occupied_block_ids,
             "progress_on_track": self.progress_on_track,
             "speed": self.speed,
             "status": self.status.value,
@@ -300,7 +311,11 @@ class Train:
             "average_speed": self.average_speed,
             "on_time_performance": self.on_time_performance,
             "brake_percentage": self.brake_percentage,
-            "adhesion_factor": self.adhesion_factor
+            "adhesion_factor": self.adhesion_factor,
+            "rolling_stock_id": self.rolling_stock_id,
+            "allocated_platform_id": self.allocated_platform_id,
+            "tail_overhang_m": self.tail_overhang_m,
+            "tail_arrival_track_id": self.tail_arrival_track_id,
         }
     
     def get_current_delay(self, schedule: TrainSchedule) -> int:

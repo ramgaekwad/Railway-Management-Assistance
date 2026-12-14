@@ -121,26 +121,26 @@ class Platform:
     max_train_length: float = 400.0
     has_cover: bool = False
     
-    def is_available(self) -> bool:
+    def is_available(self, at_time: Optional[datetime] = None) -> bool:
         """Check if platform is available for allocation"""
         if not self.is_operational:
             return False
         if self.current_occupancy is not None:
             return False
         # Check maintenance windows
-        now = datetime.now()
+        now = at_time or datetime.now()
         for window in self.maintenance_schedule:
             if window.blocks_platform and window.start_time <= now <= window.end_time:
                 return False
         return True
     
-    def can_accommodate_train(self, train_length: float, train_type: str) -> bool:
+    def can_accommodate_train(self, train_length: float, train_type: str, at_time: Optional[datetime] = None) -> bool:
         """Check if platform can accommodate a specific train"""
         if train_length > self.max_train_length:
             return False
         if train_type not in self.can_handle_trains:
             return False
-        return self.is_available()
+        return self.is_available(at_time)
     
     def to_dict(self) -> Dict:
         return {
@@ -223,6 +223,31 @@ class Station:
     interlocking_system: InterlockingSystem = field(default_factory=lambda: InterlockingSystem(InterlockingType.ELECTRICAL))
     block_sections: List[str] = field(default_factory=list)
     
+    def clearance_length_for_train(self, train_length: float, allocated_platform_id: Optional[str] = None) -> float:
+        """Return station stopping envelope available for a train (in meters)."""
+        if allocated_platform_id:
+            for p in self.platforms:
+                if p.id == allocated_platform_id:
+                    return float(p.length)
+        operational = [float(p.length) for p in self.platforms if p.is_operational]
+        if operational:
+            return max(operational)
+        if self.platforms:
+            return max(float(p.length) for p in self.platforms)
+        return 0.0
+
+    def tail_overhang_for_train(
+        self,
+        train_length: float,
+        allocated_platform_id: Optional[str] = None,
+        is_terminal: bool = False,
+    ) -> float:
+        """Return tail overhang outside the station entrance boundary (0.0 for terminal yard arrival)."""
+        if is_terminal:
+            return 0.0
+        clearance = self.clearance_length_for_train(train_length, allocated_platform_id)
+        return max(0.0, float(train_length) - clearance)
+
     def get_current_platform_utilization(self) -> float:
         """Calculate current platform utilization percentage"""
         if not self.platforms:
@@ -230,11 +255,11 @@ class Station:
         occupied = sum(1 for p in self.platforms if p.current_occupancy is not None)
         return (occupied / len(self.platforms)) * 100
     
-    def allocate_platform(self, train_length: float, train_type: str, priority: int = 5) -> Optional[Platform]:
+    def allocate_platform(self, train_length: float, train_type: str, priority: int = 5, at_time: Optional[datetime] = None) -> Optional[Platform]:
         """Dynamically allocate best available platform for a train"""
         available_platforms = [
             p for p in self.platforms 
-            if p.can_accommodate_train(train_length, train_type)
+            if p.can_accommodate_train(train_length, train_type, at_time=at_time)
         ]
         
         if not available_platforms:
@@ -348,17 +373,8 @@ class BlockSection:
     
     def can_enter(self, train_id: str) -> bool:
         """Check if a train can enter this block section"""
-        # If reserved for this train, allow entry
-        if self.reserved_for_train_id == train_id:
-            return True
-        # If occupied by another train, deny
-        if self.is_occupied and self.occupying_train_id != train_id:
-            return False
-        # If reserved for another train, deny
-        if self.reserved_for_train_id and self.reserved_for_train_id != train_id:
-            return False
-        return not self.is_occupied
-    
+        return not self.is_occupied and self.reserved_for_train_id in (None, train_id)
+
     def occupy(self, train_id: str) -> bool:
         """Occupy this block section with a train"""
         if self.can_enter(train_id):

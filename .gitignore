@@ -1,0 +1,44 @@
+# Repair / working notes
+REPAIR_PLAN.md
+REPAIR_PLAN_V2.md
+railway_traffic_control/REPAIR_PLAN.md
+railway_traffic_control/REPAIR_PLAN_V2.md
+
+# Databases and local state
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Python artifacts and environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Node / frontend build artifacts
+node_modules/
+dist/
+build/
+.vite/
+.cache/
+
+# Environment & logs
+.env
+.env.local
+.env*.local
+*.log
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

@@ -598,6 +598,7 @@ def get_sample_data() -> Tuple[List[Station], List[Track], List[Junction], List[
             electrification_type="ac_25kv",
             gauge="broad_gauge",
             double_line=False,
+            direction="bidirectional",
             axle_load_limit=25.0,  # Higher for freight
             signals=[
                 Signal(id="SIG_AF_1", position=0, signal_type=SignalType.SHUNT),

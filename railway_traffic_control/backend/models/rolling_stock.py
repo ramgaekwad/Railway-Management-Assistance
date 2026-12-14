@@ -384,7 +384,22 @@ class RollingStock:
     
     def supports_electrification(self, electrification_type: str) -> bool:
         """Check if rolling stock supports given electrification"""
-        return electrification_type in self.supported_electrifications
+        aliases = {
+            "ac_25kv": "25000V",
+            "25000V": "25000V",
+            "dc_1500v": "1500V",
+            "1500V": "1500V",
+            "dc_3000v": "3000V",
+            "3000V": "3000V",
+            "non_electrified": "non_electrified",
+        }
+        normalized = aliases.get(electrification_type, electrification_type)
+        if normalized == "non_electrified":
+            return "thermal" in self.effort_curves or any(
+                not mc.is_electric for mc in self.effort_curves.values()
+            )
+        supported = {aliases.get(e, e) for e in self.supported_electrifications}
+        return normalized in supported
     
     def supports_signaling(self, signaling_system: SignalingSystem) -> bool:
         """Check if rolling stock supports given signaling system"""
@@ -562,4 +577,48 @@ def create_commuter_train(
         ],
         supported_electrifications=["25000V", "1500V"],
         category="commuter"
+    )
+
+
+def build_default_rolling_stock_catalog() -> Dict[str, RollingStock]:
+    """Build the shared rolling stock catalog used by both planning and live simulation."""
+    return {
+        "HST_001": create_high_speed_train("HST_001", "TGV Duplex", 320),
+        "FRT_001": create_freight_locomotive("FRT_001", "BB 27000", 100),
+        "COM_001": create_commuter_train("COM_001", "Transilien", 140),
+    }
+
+
+def reconcile_rolling_stock_for_train(train, catalog: Dict[str, RollingStock]) -> RollingStock:
+    """Return a RollingStock profile reconciled with a live Train's dimensions and speed."""
+    rs_id = getattr(train, "rolling_stock_id", None)
+    base = catalog.get(rs_id) if rs_id else None
+    if base is None:
+        train_type = getattr(train.train_type, "value", str(train.train_type))
+        if train_type == "freight":
+            base = catalog.get("FRT_001") or create_freight_locomotive("FRT_001", "Freight", train.max_speed)
+        elif train_type in ("local", "maintenance"):
+            base = catalog.get("COM_001") or create_commuter_train("COM_001", "Commuter", train.max_speed)
+        else:
+            base = catalog.get("HST_001") or create_high_speed_train("HST_001", "Express", train.max_speed)
+    max_speed_ms = min(base.max_speed, train.max_speed / 3.6) if train.max_speed > 0 else base.max_speed
+    return RollingStock(
+        id=base.id,
+        name=base.name,
+        length=train.length if getattr(train, "length", 0) > 0 else base.length,
+        mass=(train.mass * 1000.0) if getattr(train, "mass", 0) > 0 else base.mass,
+        max_speed=max_speed_ms,
+        rolling_resistance=base.rolling_resistance,
+        startup_time=base.startup_time,
+        startup_acceleration=min(base.startup_acceleration, getattr(train, "acceleration", base.startup_acceleration)),
+        comfort_acceleration=min(base.comfort_acceleration, getattr(train, "acceleration", base.comfort_acceleration)),
+        const_gamma=min(base.const_gamma, getattr(train, "deceleration", base.const_gamma)),
+        inertia_coefficient=base.inertia_coefficient,
+        effort_curves=base.effort_curves,
+        default_mode="thermal" if getattr(getattr(train, "traction_type", None), "value", "") == "diesel" and "thermal" in base.effort_curves else base.default_mode,
+        loading_gauge=base.loading_gauge,
+        supported_signaling_systems=base.supported_signaling_systems,
+        supported_electrifications=base.supported_electrifications,
+        etcs_brake_params=base.etcs_brake_params,
+        category=base.category,
     )

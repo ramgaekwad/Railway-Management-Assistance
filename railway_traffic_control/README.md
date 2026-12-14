@@ -1,10 +1,10 @@
-# 🚂 Railway Traffic Control System
+# Railway Traffic Control System
 
-An intelligent railway traffic control and decision support system prototype designed for Indian Railways operations with OSRD-like features. This system demonstrates AI-powered decision-making for train precedence and crossings with realistic block section control, automatic signaling, and train protection systems.
+This is an experimental railway traffic simulator. See the [repair plan and verification status](REPAIR_PLAN.md) for tested features, setup and limitations. The dashboard uses rule-based suggestions. The original feature descriptions below include design goals that have not been verified.
 
 ## 🎯 Overview
 
-This is a fully functional prototype of an **Intelligent Railway Traffic Control and Decision Support System** featuring:
+The prototype explores the following features.
 
 - **Real-time Train Tracking**: Live visualization of train positions and movements
 - **Automatic Block Section Control**: Prevents train conflicts with realistic blocking

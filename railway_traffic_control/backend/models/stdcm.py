@@ -17,14 +17,14 @@ from typing import List, Dict, Optional, Tuple, Set
 from datetime import datetime, timedelta
 from enum import Enum
 
-from .rolling_stock import RollingStock, ComfortLevel
+from .rolling_stock import RollingStock, ComfortLevel, build_default_rolling_stock_catalog, reconcile_rolling_stock_for_train
 from .pathfinding import (
     Pathfinder, InfrastructureGraph, PathfindingResult, PathfindingStatus,
     PathSegment, ConflictDetector, RouteRequirement, ConflictInfo
 )
 from .simulation import (
     TrainSimulator, SimulationResult, MarginValue, MarginType,
-    SimulationScheduleItem, ReceptionSignal
+    SimulationMargins, SimulationScheduleItem, ReceptionSignal
 )
 
 
@@ -235,49 +235,79 @@ class STDCMCalculator:
                 )]
             )
         
-        origin = request.path_items[0].location_id
-        destination = request.path_items[-1].location_id
-        
-        # Find path
-        path_result = self.pathfinder.find_path(
-            origin, destination, request.rolling_stock
-        )
-        
-        if path_result.status != PathfindingStatus.SUCCESS:
+        path_result = PathfindingResult(status=PathfindingStatus.SUCCESS)
+        schedule_items = []
+        for start, end in zip(request.path_items, request.path_items[1:]):
+            leg = self.pathfinder.find_path(start.location_id, end.location_id, request.rolling_stock)
+            if not leg.path:
+                return STDCMResult(status=STDCMStatus.NO_PATH_FOUND,
+                                   conflicts=[STDCMConflict(conflict_type="pathfinding",
+                                                            description="No route between requested stops")])
+            path_result.path.extend(leg.path)
+            path_result.total_distance += leg.total_distance
+            if end.stop_duration:
+                schedule_items.append(SimulationScheduleItem(
+                    position=path_result.total_distance, stop_duration=end.stop_duration))
+        margins = SimulationMargins(values=[request.margin]) if request.margin else None
+
+        def active_tsls(at_time: datetime) -> List[Tuple[float, float, float]]:
+            tsls: List[Tuple[float, float, float]] = []
+            if not request.temporary_speed_limits:
+                return tsls
+            seg_offset = 0.0
+            for seg in path_result.path:
+                for tsl in request.temporary_speed_limits:
+                    if tsl.track_id == seg.track_id and tsl.is_active(at_time):
+                        local_start = max(0.0, min(seg.length, tsl.start_position))
+                        local_end = max(local_start, min(seg.length, tsl.end_position))
+                        if local_end > local_start:
+                            tsls.append((seg_offset + local_start, seg_offset + local_end, tsl.speed_limit))
+                seg_offset += seg.length
+            return tsls
+
+        base_tsls = active_tsls(request.start_time)
+        simulation = self.simulator.simulate(
+            path=path_result.path, rolling_stock=request.rolling_stock,
+            schedule=schedule_items, margins=margins, initial_speed=0.0,
+            comfort=request.comfort, temporary_speed_limits=base_tsls or None)
+
+        run_time = simulation.final.times[-1] if simulation.final.times else 0
+        if run_time > request.maximum_run_time.total_seconds():
             return STDCMResult(
-                status=STDCMStatus.NO_PATH_FOUND,
+                status=STDCMStatus.NO_SLOT_FOUND,
+                path=path_result.path,
                 conflicts=[STDCMConflict(
-                    conflict_type="pathfinding",
-                    description=f"No path found: {path_result.constraint_violations}"
+                    conflict_type="run_time",
+                    description=f"Run time {run_time:.0f}s exceeds maximum_run_time {request.maximum_run_time.total_seconds():.0f}s"
                 )]
             )
-        
+
         # Try different departure times
         current_delay = timedelta(0)
         max_delay = request.maximum_departure_delay
         
         while current_delay <= max_delay:
             departure_time = request.start_time + current_delay
+            step_tsls = active_tsls(departure_time)
+            if step_tsls != base_tsls:
+                simulation = self.simulator.simulate(
+                    path=path_result.path, rolling_stock=request.rolling_stock,
+                    schedule=schedule_items, margins=margins, initial_speed=0.0,
+                    comfort=request.comfort, temporary_speed_limits=step_tsls or None)
+                base_tsls = step_tsls
+                run_time = simulation.final.times[-1] if simulation.final.times else 0
+                if run_time > request.maximum_run_time.total_seconds():
+                    current_delay += timedelta(minutes=self.time_step)
+                    continue
             
-            # Check work schedules
+            # Check work schedules against simulated segment traversal windows
             work_conflicts = self._check_work_schedules(
-                path_result.path, departure_time, request
+                path_result.path, departure_time, request, simulation
             )
             
             if work_conflicts:
                 current_delay += timedelta(minutes=self.time_step)
                 continue
-            
-            # Simulate train
-            schedule_items = self._build_schedule_items(request.path_items)
-            
-            simulation = self.simulator.simulate(
-                path=path_result.path,
-                rolling_stock=request.rolling_stock,
-                schedule=schedule_items,
-                initial_speed=0.0,
-                comfort=request.comfort
-            )
             
             # Generate route requirements
             requirements = self._generate_requirements(
@@ -294,7 +324,6 @@ class STDCMCalculator:
             
             if not conflicts:
                 # Success! Calculate arrival time
-                run_time = simulation.final.times[-1] if simulation.final.times else 0
                 arrival_time = departure_time + timedelta(seconds=run_time)
                 
                 return STDCMResult(
@@ -324,87 +353,71 @@ class STDCMCalculator:
     def _check_work_schedules(self, 
                               path: List[PathSegment],
                               departure_time: datetime,
-                              request: STDCMRequest) -> List[STDCMConflict]:
-        """Check if path is blocked by work schedules"""
+                              request: STDCMRequest,
+                              simulation: Optional[SimulationResult] = None) -> List[STDCMConflict]:
+        """Check if path is blocked by work schedules during the simulated passage window."""
         conflicts = []
-        
+        if not request.work_schedules:
+            return conflicts
+
+        # Derive per-segment entry/exit times from simulation zone_updates when available.
+        events = list(simulation.zone_updates) if simulation else []
+        event_idx = 0
         for segment in path:
+            block_count = len(segment.block_section_ids)
+            if events and block_count and event_idx + 2 * block_count <= len(events):
+                seg_start_s = events[event_idx].time
+                seg_end_s = events[event_idx + 2 * block_count - 1].time
+                event_idx += 2 * block_count
+            else:
+                seg_start_s = 0.0
+                seg_end_s = simulation.final.times[-1] if simulation and simulation.final.times else 0.0
+
+            seg_entry = departure_time + timedelta(seconds=seg_start_s)
+            seg_exit = departure_time + timedelta(seconds=seg_end_s)
+
             for work in request.work_schedules:
                 if segment.track_id != work.track_id:
                     continue
-                
-                # Check if work schedule overlaps with estimated passage time
-                # (simplified - would need proper time calculation)
-                if work.blocks_time(departure_time):
+                if seg_exit > work.start_time and work.end_time > seg_entry:
                     conflicts.append(STDCMConflict(
                         conflict_type="work_schedule",
+                        time_start=max(seg_entry, work.start_time),
+                        time_end=min(seg_exit, work.end_time),
                         description=f"Track {work.track_id} blocked by {work.work_type}"
                     ))
         
         return conflicts
     
-    def _build_schedule_items(self, 
-                             path_items: List[STDCMPathItem]) -> List[SimulationScheduleItem]:
-        """Convert STDCM path items to simulation schedule items"""
-        items = []
-        position = 0.0  # Would need proper position calculation
-        
-        for path_item in path_items:
-            if path_item.stop_duration:
-                items.append(SimulationScheduleItem(
-                    position=position,
-                    stop_duration=path_item.stop_duration,
-                    reception_signal=ReceptionSignal.OPEN
-                ))
-            position += 10000  # Placeholder - would calculate from graph
-        
-        return items
-    
-    def _generate_requirements(self,
-                               path: List[PathSegment],
-                               simulation: SimulationResult,
-                               departure_time: datetime,
-                               train_length: float,
-                               gap_before: float,
-                               gap_after: float) -> List[RouteRequirement]:
-        """Generate route requirements from simulation for conflict detection"""
+    def _generate_requirements(self, path, simulation, departure_time, train_length,
+                               gap_before, gap_after) -> List[RouteRequirement]:
+        # Zone updates already account for train length, direction and dwell.
         requirements = []
-        
+        events = iter(simulation.zone_updates)
         for segment in path:
             for block_id in segment.block_section_ids:
-                # Find when train enters and exits this block
-                # (simplified - would use zone_updates from simulation)
-                entry_time = departure_time  # Placeholder
-                exit_time = entry_time + timedelta(minutes=5)  # Placeholder
-                
-                # Add time gaps
-                begin_time = entry_time - timedelta(seconds=gap_before)
-                end_time = exit_time + timedelta(seconds=gap_after)
-                
+                entry, exit_event = next(events), next(events)
                 requirements.append(RouteRequirement(
-                    route_id=f"route_{segment.track_id}",
-                    zone_id=block_id,
-                    entry_detector="",
-                    exit_detector="",
-                    begin_time=begin_time,
-                    end_time=end_time
-                ))
-        
+                    route_id=f"route_{segment.track_id}", zone_id=block_id,
+                    entry_detector="", exit_detector="",
+                    begin_time=departure_time + timedelta(seconds=entry.time - gap_before),
+                    end_time=departure_time + timedelta(seconds=exit_event.time + gap_after)))
         return requirements
-    
+
     def _check_conflicts(self, 
                         requirements: List[RouteRequirement]) -> List[ConflictInfo]:
         """Check requirements against existing trains"""
         # Add temporary requirements to detector
         temp_train_id = "__stdcm_temp__"
+        while temp_train_id in self.conflict_detector.train_requirements:
+            temp_train_id += "_"
         self.conflict_detector.add_train_requirements(temp_train_id, requirements)
         
-        # Check for conflicts
-        conflicts = self.conflict_detector.detect_conflicts()
-        
-        # Remove temporary requirements
-        self.conflict_detector.train_requirements.pop(temp_train_id, None)
-        
+        try:
+            conflicts = self.conflict_detector.detect_conflicts()
+        finally:
+            self.conflict_detector.train_requirements.pop(temp_train_id, None)
+
         # Filter to only conflicts involving the temp train
         return [c for c in conflicts if temp_train_id in c.train_ids]
 
@@ -425,6 +438,89 @@ class TimetableManager:
         self.stdcm = STDCMCalculator(graph, self.conflict_detector)
         self.train_schedules: Dict[str, Dict] = {}
     
+    def sync_planned_services(self, controller, rolling_stock_catalog: Optional[Dict[str, RollingStock]] = None):
+        """Project each planned or live-delayed leg onto blocks in traversal order."""
+        catalog = rolling_stock_catalog or build_default_rolling_stock_catalog()
+        for removed in self.train_schedules.keys() - controller.schedules.keys():
+            self.remove_train_schedule(removed)
+        world_now = controller.world.clock.current_time
+        for train_id, schedule in controller.schedules.items():
+            train = controller.trains[train_id]
+            if getattr(getattr(train, "status", None), "value", None) == "arrived":
+                self.remove_train_schedule(train_id)
+                continue
+            rs = reconcile_rolling_stock_for_train(train, catalog)
+            requirements = []
+            leg_start_index = getattr(train, "leg_index", 0)
+            delay_offset = timedelta(minutes=max(0, getattr(train, "delay_minutes", 0)))
+            carry_time = None
+            for idx, (start, end) in enumerate(zip(schedule.stops, schedule.stops[1:])):
+                if idx < leg_start_index:
+                    continue
+                edge = self.graph.edges[start.station_id][end.station_id]
+                track = self.graph.tracks[edge["track_id"]]
+                blocks = list(track.block_sections)
+                lengths = [b.length for b in blocks]
+                if not lengths:
+                    continue
+                lengths[-1] = track.length - sum(lengths[:-1])
+                reverse = start.station_id != track.start_station_id
+                if reverse:
+                    blocks.reverse()
+                    lengths.reverse()
+                seg = PathSegment(
+                    track_id=track.id,
+                    block_section_ids=[b.id for b in blocks],
+                    start_position=track.length if reverse else 0.0,
+                    end_position=0.0 if reverse else track.length,
+                    direction="reverse" if reverse else "forward",
+                    max_speed=track.max_speed,
+                    electrification=getattr(track, "electrification_type", None),
+                    length=track.length,
+                    block_lengths=lengths,
+                )
+                leg_sim = self.stdcm.simulator.simulate([seg], rs)
+                sim_duration = timedelta(seconds=leg_sim.final.times[-1]) if leg_sim.final.times else (end.planned_arrival - start.planned_departure)
+                if idx == leg_start_index and getattr(train, "current_track_id", None) == track.id:
+                    dep_time = start.actual_departure or start.planned_departure
+                    live_delay = max(delay_offset, (world_now - dep_time) - sim_duration * getattr(train, "progress_on_track", 0.0))
+                    dep_time = dep_time + max(timedelta(0), live_delay)
+                else:
+                    base_dep = start.planned_departure + delay_offset
+                    if carry_time is not None:
+                        base_dep = max(base_dep, carry_time + timedelta(seconds=start.dwell_time))
+                    elif idx == leg_start_index:
+                        dwell_rem = max(0.0, getattr(train, "dwell_remaining", 0.0))
+                        if world_now + timedelta(seconds=dwell_rem) > base_dep:
+                            base_dep = world_now + timedelta(seconds=dwell_rem)
+                    dep_time = base_dep
+                carry_time = dep_time + sim_duration
+                events = iter(leg_sim.zone_updates)
+                end_station = controller.stations.get(end.station_id)
+                is_terminal_leg = (idx + 1 == len(schedule.stops) - 1)
+                tail_overhang = (
+                    end_station.tail_overhang_for_train(train.length, is_terminal=is_terminal_leg)
+                    if end_station else 0.0
+                )
+                extra_approach_hold = timedelta(0)
+                if tail_overhang > 0.0 and not is_terminal_leg:
+                    clearance_speed_mps = max(5.0, min(train.max_speed, track.max_speed) / 3.6 * 0.5)
+                    extra_approach_hold = timedelta(seconds=max(0.0, end.dwell_time) + tail_overhang / clearance_speed_mps)
+                for b_idx, block in enumerate(blocks):
+                    entry_ev, exit_ev = next(events), next(events)
+                    exit_dt = dep_time + timedelta(seconds=exit_ev.time)
+                    if b_idx == len(blocks) - 1 and extra_approach_hold > timedelta(0):
+                        exit_dt = exit_dt + extra_approach_hold
+                    requirements.append(RouteRequirement(
+                        track.id,
+                        block.id,
+                        "",
+                        "",
+                        dep_time + timedelta(seconds=entry_ev.time),
+                        exit_dt,
+                    ))
+            self.add_train_schedule(train_id, requirements, schedule.to_dict())
+
     def add_train_schedule(self, train_id: str, 
                           requirements: List[RouteRequirement],
                           schedule_data: Dict = None):
@@ -458,27 +554,25 @@ class TimetableManager:
         Returns dict of zone_id -> usage percentage (0-100)
         """
         usage = {}
-        time_span = (time_range[1] - time_range[0]).total_seconds()
-        
-        for train_id, requirements in self.conflict_detector.train_requirements.items():
+        start, end = time_range
+        if end <= start:
+            raise ValueError("End must follow start")
+        intervals = {}
+        for requirements in self.conflict_detector.train_requirements.values():
             for req in requirements:
                 if zone_ids and req.zone_id not in zone_ids:
                     continue
-                
-                # Check if requirement overlaps time range
-                if req.end_time < time_range[0] or req.begin_time > time_range[1]:
-                    continue
-                
-                # Calculate overlap
-                overlap_start = max(req.begin_time, time_range[0])
-                overlap_end = min(req.end_time, time_range[1])
-                overlap_seconds = (overlap_end - overlap_start).total_seconds()
-                
-                if req.zone_id not in usage:
-                    usage[req.zone_id] = 0.0
-                
-                usage[req.zone_id] += (overlap_seconds / time_span) * 100
-        
+                left, right = max(start, req.begin_time), min(end, req.end_time)
+                if left < right:
+                    intervals.setdefault(req.zone_id, []).append((left, right))
+        for zone, ranges in intervals.items():
+            covered = timedelta()
+            cursor = start
+            for left, right in sorted(ranges):
+                if right > cursor:
+                    covered += right - max(cursor, left)
+                    cursor = right
+            usage[zone] = 100 * (covered / (end - start))
         return usage
 
 

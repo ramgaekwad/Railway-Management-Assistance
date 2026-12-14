@@ -13,6 +13,12 @@ interface Props {
   onStartTrain: (trainId: string) => void;
   onStopTrain: (trainId: string) => void;
   onDeleteTrain: (trainId: string) => void;
+  onRunWhatIf?: () => void;
+  onCancelWhatIf?: () => void;
+  whatIfJob?: any;
+  onApproveProposal?: (proposalId: string) => void;
+  onRejectProposal?: (proposalId: string) => void;
+  activeProposal?: any;
   isConnected: boolean;
 }
 
@@ -28,6 +34,12 @@ const ControlPanel: React.FC<Props> = ({
   onStartTrain,
   onStopTrain,
   onDeleteTrain,
+  onRunWhatIf,
+  onCancelWhatIf,
+  whatIfJob,
+  onApproveProposal,
+  onRejectProposal,
+  activeProposal,
   isConnected
 }) => {
   const runningTrains = trains.filter(t => t.status === 'running').length;
@@ -133,7 +145,7 @@ const ControlPanel: React.FC<Props> = ({
                   <span className="train-speed">{Math.round(train.speed)} km/h</span>
                 </div>
                 <div className="train-actions">
-                  {train.status !== 'running' ? (
+                  {train.status === 'arrived' ? <span>Arrived</span> : train.status !== 'running' ? (
                     <button 
                       className="btn-small btn-success"
                       onClick={() => onStartTrain(train.id)}
@@ -180,7 +192,7 @@ const ControlPanel: React.FC<Props> = ({
               <div className="recommendation-header">
                 <span className="recommendation-type">{rec.type}</span>
                 <span className="confidence">
-                  {Math.round(rec.confidence * 100)}%
+                  Rule-based
                 </span>
               </div>
               <div className="recommendation-description">{rec.description}</div>
@@ -191,6 +203,89 @@ const ControlPanel: React.FC<Props> = ({
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Dispatch What-If & Human Approval */}
+      {onRunWhatIf && (
+        <div className="dispatch-whatif">
+          <h4>⚖️ Dispatch What-If</h4>
+          <button
+            className="control-button primary"
+            onClick={onRunWhatIf}
+            disabled={!isConnected || trains.length === 0 || Boolean(whatIfJob)}
+            style={{ width: '100%' }}
+          >
+            {whatIfJob
+              ? `Optimizing (${Math.round((whatIfJob.progress || 0) * 100)}%)...`
+              : 'Compare FCFS vs Priority vs CP-SAT'}
+          </button>
+          {whatIfJob && onCancelWhatIf && (
+            <button
+              className="control-button warning"
+              onClick={onCancelWhatIf}
+              style={{ width: '100%', marginTop: '0.35rem' }}
+            >
+              Cancel Optimization
+            </button>
+          )}
+          {activeProposal && (
+            <div className="proposal-card">
+              <div className="proposal-meta">
+                <span>
+                  Status: <strong>{activeProposal.status}</strong> | Solver:{' '}
+                  <strong>{activeProposal.executed_method || activeProposal.recommended_method}</strong>{' '}
+                  ({activeProposal.solver_status || 'unknown'})
+                </span>
+                {activeProposal.comparison?.cpsat?.fallback_reason && (
+                  <span className="muted-note">{activeProposal.comparison.cpsat.fallback_reason}</span>
+                )}
+                <span>
+                  FCFS: {activeProposal.comparison?.fcfs?.metrics?.weighted_delay_seconds}s
+                  {' | '}Priority: {activeProposal.comparison?.priority?.metrics?.weighted_delay_seconds}s
+                  {' | '}CP-SAT: {activeProposal.comparison?.cpsat?.metrics?.weighted_delay_seconds}s
+                </span>
+                <span>
+                  Delta vs FCFS: {activeProposal.comparison?.measured_diff_cpsat_vs_fcfs?.weighted_delay_delta_seconds}s
+                  {' '}(conflicts: {activeProposal.comparison?.cpsat?.metrics?.conflicts_count})
+                </span>
+                {activeProposal.per_train_changes && (
+                  <div className="per-train-changes">
+                    {Object.entries(activeProposal.per_train_changes).map(([tid, ch]: [string, any]) => (
+                      <div key={tid}>
+                        <small>
+                          {tid}: hold {ch.hold_seconds}s
+                          {ch.route_changed ? `, reroute (${ch.route_description})` : ''}
+                        </small>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {!activeProposal.is_executable && (
+                  <span style={{ color: '#dc2626', fontWeight: 600 }}>
+                    Not executable ({(activeProposal.comparison?.[activeProposal.recommended_method]?.infeasibility_reasons || []).join('; ') || 'infeasible or stale'})
+                  </span>
+                )}
+              </div>
+              {activeProposal.status === 'pending_approval' && onApproveProposal && onRejectProposal && (
+                <div className="proposal-actions">
+                  <button
+                    className="btn-small btn-success"
+                    disabled={!activeProposal.is_executable}
+                    onClick={() => onApproveProposal(activeProposal.proposal_id)}
+                  >
+                    Approve
+                  </button>
+                  <button
+                    className="btn-small btn-danger"
+                    onClick={() => onRejectProposal(activeProposal.proposal_id)}
+                  >
+                    Reject
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

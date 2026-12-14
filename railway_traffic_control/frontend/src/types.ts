@@ -72,6 +72,7 @@ export interface Infrastructure {
 }
 
 export interface Train {
+  train_number?: string | null;
   id: string;
   name: string;
   type: string;

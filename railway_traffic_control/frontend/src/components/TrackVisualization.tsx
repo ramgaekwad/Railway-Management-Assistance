@@ -15,22 +15,14 @@ interface BlockSectionStatus {
   reserved_for_train_id?: string;
 }
 
-interface SignalStatus {
-  id: string;
-  aspect: string;
-  position: number;
-}
-
 const TrackVisualization: React.FC<Props> = ({
   infrastructure,
   trains,
-  selectedTrain,
-  onPositionUpdate
+  selectedTrain
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [hoveredTrain, setHoveredTrain] = useState<string | null>(null);
   const [blockSections, setBlockSections] = useState<Record<string, BlockSectionStatus>>({});
-  const [signals, setSignals] = useState<Record<string, SignalStatus>>({});
 
   // Update block sections and signals from WebSocket data
   useEffect(() => {
@@ -50,7 +42,7 @@ const TrackVisualization: React.FC<Props> = ({
 
   useEffect(() => {
     drawVisualization();
-  }, [infrastructure, trains, selectedTrain, hoveredTrain, blockSections, signals]);
+  }, [infrastructure, trains, selectedTrain, hoveredTrain, blockSections]);
 
   const drawVisualization = () => {
     const canvas = canvasRef.current;
@@ -127,17 +119,17 @@ const TrackVisualization: React.FC<Props> = ({
     tracks.forEach((track, index) => {
       if (track.track_type === 'siding' || track.track_type === 'goods_line') {
         // Draw single line for sidings
-        const y = 600 + index * 40;
+        const y = 470 + index * 40;
         drawSingleTrack(ctx, track, y);
       } else {
         // Draw double line - UP and DOWN
         const baseY = 100 + index * 120;
         
         // UP line (top)
-        drawTrackLine(ctx, track, baseY, 'UP', track.direction === 'up');
+        drawTrackLine(ctx, baseY, 'UP', track.direction === 'up');
         
         // DOWN line (bottom) 
-        drawTrackLine(ctx, track, baseY + 40, 'DOWN', track.direction === 'down');
+        drawTrackLine(ctx, baseY + 40, 'DOWN', track.direction === 'down');
         
         // Track label
         ctx.fillStyle = '#34495e';
@@ -152,7 +144,7 @@ const TrackVisualization: React.FC<Props> = ({
     });
   };
 
-  const drawTrackLine = (ctx: CanvasRenderingContext2D, track: any, y: number, direction: string, isActive: boolean) => {
+  const drawTrackLine = (ctx: CanvasRenderingContext2D, y: number, direction: string, isActive: boolean) => {
     // Main track line
     ctx.strokeStyle = isActive ? '#2c3e50' : '#95a5a6';
     ctx.lineWidth = isActive ? 4 : 2;
@@ -265,12 +257,12 @@ const TrackVisualization: React.FC<Props> = ({
     tracks.forEach((track, trackIndex) => {
       if (!track.block_sections || track.block_sections.length === 0) return;
       
-      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 600 + trackIndex * 40;
+      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 470 + trackIndex * 40;
       const trackLength = 850; // Visual length on canvas
       let accumulatedDistance = 0;
       const totalTrackLength = track.length;
       
-      track.block_sections.forEach((block: any, blockIndex: number) => {
+      track.block_sections.forEach((block: any) => {
         const blockStartX = 200 + (accumulatedDistance / totalTrackLength) * trackLength;
         const blockWidth = (block.length / totalTrackLength) * trackLength;
         
@@ -334,7 +326,7 @@ const TrackVisualization: React.FC<Props> = ({
     tracks.forEach((track, trackIndex) => {
       if (!track.signals || track.signals.length === 0) return;
       
-      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 600 + trackIndex * 40;
+      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 470 + trackIndex * 40;
       const trackLength = 850;
       const totalTrackLength = track.length;
       
@@ -396,7 +388,7 @@ const TrackVisualization: React.FC<Props> = ({
       if (!track) return;
 
       const trackIndex = tracks.indexOf(track);
-      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 600 + trackIndex * 40;
+      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 470 + trackIndex * 40;
       
       let trainX: number;
       if (train.current_station_id) {
@@ -497,7 +489,7 @@ const TrackVisualization: React.FC<Props> = ({
       if (!track) return;
 
       const trackIndex = tracks.indexOf(track);
-      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 600 + trackIndex * 40;
+      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 470 + trackIndex * 40;
       
       let trainX: number;
       if (train.current_station_id) {

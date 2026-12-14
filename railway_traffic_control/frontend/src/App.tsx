@@ -1,13 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import './App.css';
 import TrackVisualization from './components/TrackVisualization';
+import OperationsInsights from './components/OperationsInsights';
 import TrainList from './components/TrainList';
 import ConflictAlerts from './components/ConflictAlerts';
 import ControlPanel from './components/ControlPanel';
 import AddTrainModal from './components/AddTrainModal';
 import WorldControls from './components/WorldControls';
 import { Train, Infrastructure, Conflict, WorldState, TimeScale, WeatherType } from './types';
-import { RailwayAPI } from './services/api';
+import { RailwayAPI, extractApiError } from './services/api';
 
 const App: React.FC = () => {
   const [infrastructure, setInfrastructure] = useState<Infrastructure | null>(null);
@@ -18,94 +19,108 @@ const App: React.FC = () => {
   const [selectedTrain, setSelectedTrain] = useState<string | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [isAddTrainModalOpen, setIsAddTrainModalOpen] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [activeProposal, setActiveProposal] = useState<any | null>(null);
+  const [whatIfJob, setWhatIfJob] = useState<any | null>(null);
+  const [centerTab, setCenterTab] = useState<'diagram' | 'replay' | 'infra'>('diagram');
+  const whatIfAbortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    loadInitialData();
-    setupWebSocket();
-  }, []);
-
-  const loadInitialData = async () => {
+  const loadInitialData = useCallback(async () => {
     try {
-      const [infraData, trainsData, conflictsData, recsData] = await Promise.all([
+      const [infraData, trainsData, conflictsData, recsData, worldData] = await Promise.all([
         RailwayAPI.getInfrastructure(),
         RailwayAPI.getTrains(),
         RailwayAPI.getConflicts(),
-        RailwayAPI.getRecommendations()
+        RailwayAPI.getRecommendations(),
+        RailwayAPI.getWorldState(),
       ]);
-      
+
       setInfrastructure(infraData);
       setTrains(trainsData);
       setConflicts(conflictsData);
       setRecommendations(recsData);
+      setWorldState(worldData);
+      setErrorBanner(null);
     } catch (error) {
       console.error('Failed to load initial data:', error);
+      setErrorBanner(extractApiError(error, 'Failed to load simulator state from server.'));
     }
-  };
+  }, []);
 
-  const setupWebSocket = () => {
-    const ws = new WebSocket('ws://localhost:8000/ws');
-    
-    ws.onopen = () => {
-      console.log('WebSocket connected');
-      setIsConnected(true);
+  useEffect(() => {
+    loadInitialData();
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
+    let ws: WebSocket;
+    const connect = () => {
+      ws = new WebSocket('ws://localhost:8000/ws');
+
+      ws.onopen = () => {
+        setIsConnected(true);
+        loadInitialData();
+      };
+
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+
+        if (data.type === 'status_update') {
+          setTrains(data.trains);
+          setConflicts(data.conflicts);
+          if (data.recommendations) setRecommendations(data.recommendations);
+          if (data.world) setWorldState(data.world);
+
+          if (data.block_sections) {
+            setInfrastructure(prev => {
+              if (!prev) return prev;
+              const updatedBlockSections = Object.values(data.block_sections) as typeof prev.block_sections;
+              const updatedTracks = prev.tracks.map(track => ({
+                ...track,
+                signals: track.signals?.map((signal: any) => {
+                  const liveSignal = data.signals?.[signal.id];
+                  return liveSignal ? { ...signal, ...liveSignal } : signal;
+                }) || []
+              }));
+              return {
+                ...prev,
+                tracks: updatedTracks,
+                block_sections: updatedBlockSections
+              };
+            });
+          }
+        } else if (data.type === 'train_position_update') {
+          setTrains(prev => prev.map(train =>
+            train.id === data.train_id
+              ? { ...train, ...data.position }
+              : train
+          ));
+        } else if (data.type === 'simulation_reset') {
+          setActiveProposal(null);
+          loadInitialData();
+        }
+      };
+
+      ws.onclose = () => {
+        setIsConnected(false);
+        if (!disposed) retry = setTimeout(connect, 3000);
+      };
+
+      ws.onerror = (error) => {
+        console.error('WebSocket error:', error);
+      };
     };
-    
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      
-      if (data.type === 'status_update') {
-        setTrains(data.trains);
-        setConflicts(data.conflicts);
-        
-        // Update world state (Transport Fever 2 style simulation)
-        if (data.world) {
-          setWorldState(data.world);
-        }
-        
-        // Update infrastructure with real-time block sections and signals
-        if (data.block_sections && infrastructure) {
-          setInfrastructure(prev => {
-            if (!prev) return prev;
-            
-            // Update block sections with live data
-            const updatedBlockSections = Object.values(data.block_sections) as typeof prev.block_sections;
-            
-            // Update tracks with signal data
-            const updatedTracks = prev.tracks.map(track => ({
-              ...track,
-              signals: track.signals?.map((signal: any) => {
-                const liveSignal = data.signals?.[signal.id];
-                return liveSignal ? { ...signal, ...liveSignal } : signal;
-              }) || []
-            }));
-            
-            return {
-              ...prev,
-              tracks: updatedTracks,
-              block_sections: updatedBlockSections
-            };
-          });
-        }
-      } else if (data.type === 'train_position_update') {
-        setTrains(prev => prev.map(train => 
-          train.id === data.train_id 
-            ? { ...train, ...data.position }
-            : train
-        ));
+    connect();
+    return () => {
+      disposed = true;
+      clearTimeout(retry);
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close();
       }
     };
-    
-    ws.onclose = () => {
-      console.log('WebSocket disconnected');
-      setIsConnected(false);
-      // Attempt to reconnect after 3 seconds
-      setTimeout(setupWebSocket, 3000);
-    };
-    
-    ws.onerror = (error) => {
-      console.error('WebSocket error:', error);
-    };
-  };
+  }, [loadInitialData]);
 
   const handleTrainSelect = (trainId: string) => {
     setSelectedTrain(selectedTrain === trainId ? null : trainId);
@@ -113,42 +128,46 @@ const App: React.FC = () => {
 
   const handlePositionUpdate = async (trainId: string, stationId: string, progress: number) => {
     try {
-      await RailwayAPI.updateTrainPosition(trainId, { 
-        current_station: stationId, 
-        progress 
+      await RailwayAPI.updateTrainPosition(trainId, {
+        current_station: stationId,
+        progress
       });
+      setErrorBanner(null);
     } catch (error) {
-      console.error('Failed to update train position:', error);
+      setErrorBanner(extractApiError(error, 'Failed to update train position.'));
+    }
+  };
+
+  const handleSpeedChange = async (trainId: string, speed: number) => {
+    try {
+      await RailwayAPI.updateTrainSpeed(trainId, speed);
+      setErrorBanner(null);
+    } catch (error) {
+      setErrorBanner(extractApiError(error, 'Failed to update train speed.'));
     }
   };
 
   const handleAddTrain = async (trainData: any) => {
-    try {
-      await RailwayAPI.addTrain(trainData);
-      console.log('Train added successfully');
-    } catch (error) {
-      console.error('Failed to add train:', error);
-      alert('Failed to add train. Please try again.');
-    }
+    await RailwayAPI.addTrain(trainData);
+    setErrorBanner(null);
+    await loadInitialData();
   };
 
   const handleStartAllTrains = async () => {
     try {
       await RailwayAPI.startAllTrains();
-      console.log('All trains started');
+      setErrorBanner(null);
     } catch (error) {
-      console.error('Failed to start all trains:', error);
-      alert('Failed to start all trains');
+      setErrorBanner(extractApiError(error, 'Failed to start all trains.'));
     }
   };
 
   const handleStopAllTrains = async () => {
     try {
       await RailwayAPI.stopAllTrains();
-      console.log('All trains stopped');
+      setErrorBanner(null);
     } catch (error) {
-      console.error('Failed to stop all trains:', error);
-      alert('Failed to stop all trains');
+      setErrorBanner(extractApiError(error, 'Failed to stop all trains.'));
     }
   };
 
@@ -156,10 +175,9 @@ const App: React.FC = () => {
     if (window.confirm('EMERGENCY STOP: This will immediately stop all trains. Continue?')) {
       try {
         await RailwayAPI.emergencyStop();
-        console.log('Emergency stop activated');
+        setErrorBanner(null);
       } catch (error) {
-        console.error('Failed to activate emergency stop:', error);
-        alert('Failed to activate emergency stop');
+        setErrorBanner(extractApiError(error, 'Failed to activate emergency stop.'));
       }
     }
   };
@@ -167,12 +185,13 @@ const App: React.FC = () => {
   const handleResetSimulation = async () => {
     if (window.confirm('Reset simulation? This will clear all trains and restart from initial state.')) {
       try {
+        whatIfAbortRef.current?.abort();
+        setWhatIfJob(null);
         await RailwayAPI.resetSimulation();
+        setActiveProposal(null);
         await loadInitialData();
-        console.log('Simulation reset');
       } catch (error) {
-        console.error('Failed to reset simulation:', error);
-        alert('Failed to reset simulation');
+        setErrorBanner(extractApiError(error, 'Failed to reset simulation.'));
       }
     }
   };
@@ -180,65 +199,127 @@ const App: React.FC = () => {
   const handleStartTrain = async (trainId: string) => {
     try {
       await RailwayAPI.startTrain(trainId);
-      console.log(`Train ${trainId} started`);
+      setErrorBanner(null);
     } catch (error) {
-      console.error(`Failed to start train ${trainId}:`, error);
+      setErrorBanner(extractApiError(error, `Failed to start train ${trainId}.`));
     }
   };
 
   const handleStopTrain = async (trainId: string) => {
     try {
       await RailwayAPI.stopTrain(trainId);
-      console.log(`Train ${trainId} stopped`);
+      setErrorBanner(null);
     } catch (error) {
-      console.error(`Failed to stop train ${trainId}:`, error);
+      setErrorBanner(extractApiError(error, `Failed to stop train ${trainId}.`));
     }
   };
 
   const handleDeleteTrain = async (trainId: string) => {
     try {
       await RailwayAPI.deleteTrain(trainId);
-      console.log(`Train ${trainId} deleted`);
+      setErrorBanner(null);
+      await loadInitialData();
     } catch (error) {
-      console.error(`Failed to delete train ${trainId}:`, error);
-      alert('Failed to delete train');
+      setErrorBanner(extractApiError(error, `Failed to delete train ${trainId}.`));
     }
   };
 
-  // World Simulation Controls (Transport Fever 2 style)
   const handleTimeScaleChange = async (scale: TimeScale) => {
     try {
       await RailwayAPI.setTimeScale(scale);
-      console.log(`Time scale set to ${scale}`);
+      setErrorBanner(null);
     } catch (error) {
-      console.error('Failed to set time scale:', error);
+      setErrorBanner(extractApiError(error, 'Failed to set time scale.'));
     }
   };
 
   const handlePauseSimulation = async () => {
     try {
       await RailwayAPI.pauseSimulation();
-      console.log('Simulation paused');
+      setErrorBanner(null);
     } catch (error) {
-      console.error('Failed to pause simulation:', error);
+      setErrorBanner(extractApiError(error, 'Failed to pause simulation.'));
     }
   };
 
   const handleResumeSimulation = async () => {
     try {
       await RailwayAPI.resumeSimulation();
-      console.log('Simulation resumed');
+      setErrorBanner(null);
     } catch (error) {
-      console.error('Failed to resume simulation:', error);
+      setErrorBanner(extractApiError(error, 'Failed to resume simulation.'));
     }
   };
 
   const handleWeatherChange = async (weather: WeatherType) => {
     try {
       await RailwayAPI.setWeather(weather);
-      console.log(`Weather set to ${weather}`);
+      setErrorBanner(null);
     } catch (error) {
-      console.error('Failed to set weather:', error);
+      setErrorBanner(extractApiError(error, 'Failed to set weather.'));
+    }
+  };
+
+  const handleRunWhatIf = async () => {
+    whatIfAbortRef.current?.abort();
+    const abortCtrl = new AbortController();
+    whatIfAbortRef.current = abortCtrl;
+    try {
+      const submitted = await RailwayAPI.submitWhatIfJob('cpsat');
+      setWhatIfJob(submitted);
+      let job = submitted;
+      while (!abortCtrl.signal.aborted && (job.status === 'queued' || job.status === 'running')) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (abortCtrl.signal.aborted) return;
+        job = await RailwayAPI.getOptimizationJob(submitted.job_id, abortCtrl.signal);
+        setWhatIfJob(job);
+      }
+      if (abortCtrl.signal.aborted) return;
+      if (job.status === 'completed' && (job.proposal || job.result)) {
+        setActiveProposal(job.proposal || job.result);
+        setErrorBanner(null);
+      } else if (job.status !== 'cancelled' && job.status !== 'obsolete') {
+        setErrorBanner(job.error || `Optimization job ended with status: ${job.status}`);
+      }
+    } catch (error) {
+      if (abortCtrl.signal.aborted) return;
+      setErrorBanner(extractApiError(error, 'Failed to run dispatch comparison.'));
+    } finally {
+      if (!abortCtrl.signal.aborted) {
+        setWhatIfJob(null);
+      }
+    }
+  };
+
+  const handleCancelWhatIf = async () => {
+    if (!whatIfJob?.job_id) return;
+    whatIfAbortRef.current?.abort();
+    try {
+      await RailwayAPI.cancelOptimizationJob(whatIfJob.job_id);
+    } catch {
+      // ignore cancellation race
+    } finally {
+      setWhatIfJob(null);
+    }
+  };
+
+  const handleApproveProposal = async (proposalId: string) => {
+    try {
+      const updated = await RailwayAPI.approveDispatchProposal(proposalId);
+      setActiveProposal(updated);
+      setErrorBanner(null);
+    } catch (error) {
+      setErrorBanner(extractApiError(error, 'Failed to approve dispatch proposal.'));
+    }
+  };
+
+  const handleRejectProposal = async (proposalId: string) => {
+    try {
+      const updated = await RailwayAPI.rejectDispatchProposal(proposalId);
+      setActiveProposal(updated);
+      setErrorBanner(null);
+    } catch (error) {
+      setErrorBanner(extractApiError(error, 'Failed to reject dispatch proposal.'));
     }
   };
 
@@ -268,31 +349,68 @@ const App: React.FC = () => {
         </div>
       </header>
 
+      {errorBanner && (
+        <div className="error-banner" role="alert">
+          <span>⚠️ {errorBanner}</span>
+          <button onClick={() => setErrorBanner(null)} aria-label="Dismiss error">✕</button>
+        </div>
+      )}
+
       <main className="app-main">
         <div className="left-panel">
-          <TrainList 
+          <TrainList
             trains={trains}
             selectedTrain={selectedTrain}
             onTrainSelect={handleTrainSelect}
+            onSpeedChange={handleSpeedChange}
           />
-          
-          <ConflictAlerts 
+
+          <ConflictAlerts
             conflicts={conflicts}
             recommendations={recommendations}
           />
         </div>
 
         <div className="center-panel">
-          <TrackVisualization 
-            infrastructure={infrastructure}
-            trains={trains}
-            selectedTrain={selectedTrain}
-            onPositionUpdate={handlePositionUpdate}
-          />
+          <div className="center-tabs">
+            <button
+              className={`center-tab ${centerTab === 'diagram' ? 'active' : ''}`}
+              onClick={() => setCenterTab('diagram')}
+            >
+              🛤️ Track Diagram
+            </button>
+            <button
+              className={`center-tab ${centerTab === 'replay' ? 'active' : ''}`}
+              onClick={() => setCenterTab('replay')}
+            >
+              📈 Time–Distance & Events
+            </button>
+            <button
+              className={`center-tab ${centerTab === 'infra' ? 'active' : ''}`}
+              onClick={() => setCenterTab('infra')}
+            >
+              🛠️ Infrastructure & Benchmarks
+            </button>
+          </div>
+          {centerTab === 'diagram' ? (
+            <TrackVisualization
+              infrastructure={infrastructure}
+              trains={trains}
+              selectedTrain={selectedTrain}
+              onPositionUpdate={handlePositionUpdate}
+            />
+          ) : (
+            <OperationsInsights
+              mode={centerTab}
+              infrastructure={infrastructure}
+              onInfrastructureUpdated={loadInitialData}
+              onError={setErrorBanner}
+            />
+          )}
         </div>
 
         <div className="right-panel">
-          <ControlPanel 
+          <ControlPanel
             trains={trains}
             conflicts={conflicts}
             recommendations={recommendations}
@@ -304,6 +422,12 @@ const App: React.FC = () => {
             onStartTrain={handleStartTrain}
             onStopTrain={handleStopTrain}
             onDeleteTrain={handleDeleteTrain}
+            onRunWhatIf={handleRunWhatIf}
+            onCancelWhatIf={handleCancelWhatIf}
+            whatIfJob={whatIfJob}
+            onApproveProposal={handleApproveProposal}
+            onRejectProposal={handleRejectProposal}
+            activeProposal={activeProposal}
             isConnected={isConnected}
           />
         </div>

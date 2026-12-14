@@ -14,6 +14,7 @@ from typing import List, Dict, Optional, Tuple
 from enum import Enum
 from datetime import datetime, timedelta
 import math
+from bisect import bisect_left, bisect_right
 
 from .rolling_stock import RollingStock, EffortCurveConditions, ComfortLevel
 from .pathfinding import PathSegment
@@ -66,7 +67,7 @@ class SpeedProfile:
             return self.speeds[-1]
         
         for i in range(len(self.positions) - 1):
-            if self.positions[i] <= position <= self.positions[i + 1]:
+            if self.positions[i] <= position < self.positions[i + 1]:
                 return self.speeds[i]
         
         return self.speeds[-1]
@@ -309,32 +310,40 @@ class TrainSimulator:
         current_position = 0.0
         
         for segment in path:
-            # Track speed limit
             track_speed = segment.max_speed / 3.6  # Convert km/h to m/s
-            
-            # Rolling stock limit
             rs_speed = rolling_stock.max_speed
-            
-            # Take minimum
-            segment_speed = min(track_speed, rs_speed)
-            
-            # Check temporary speed limits
+            base_speed = min(track_speed, rs_speed)
+            seg_end = current_position + segment.length
+
+            # Split segment at any temporary speed limit boundaries that overlap it.
+            breakpoints = {current_position, seg_end}
             if temporary_speed_limits:
-                for tsl_start, tsl_end, tsl_speed in temporary_speed_limits:
-                    if current_position >= tsl_start and current_position <= tsl_end:
-                        segment_speed = min(segment_speed, tsl_speed)
-            
-            positions.append(current_position)
-            speeds.append(segment_speed)
-            sources.append("track")
-            
-            current_position += segment.length * 1000  # Convert km to m
+                for tsl_start, tsl_end, _ in temporary_speed_limits:
+                    if tsl_end > current_position and tsl_start < seg_end:
+                        breakpoints.add(max(current_position, tsl_start))
+                        breakpoints.add(min(seg_end, tsl_end))
+
+            sorted_pts = sorted(breakpoints)
+            for start_pt, end_pt in zip(sorted_pts, sorted_pts[1:]):
+                mid = (start_pt + end_pt) / 2.0
+                seg_speed = base_speed
+                source = "track"
+                if temporary_speed_limits:
+                    for tsl_start, tsl_end, tsl_speed in temporary_speed_limits:
+                        if tsl_start <= mid <= tsl_end and tsl_speed < seg_speed:
+                            seg_speed = tsl_speed
+                            source = "temporary_restriction"
+                positions.append(start_pt)
+                speeds.append(seg_speed)
+                sources.append(source)
+
+            current_position = seg_end
         
         # Add final position
         if positions and current_position != positions[-1]:
             positions.append(current_position)
             speeds.append(speeds[-1] if speeds else 0.0)
-            sources.append("track")
+            sources.append(sources[-1] if sources else "track")
         
         return SpeedProfile(positions=positions, speeds=speeds, sources=sources)
     
@@ -346,7 +355,8 @@ class TrainSimulator:
                  initial_speed: float = 0.0,
                  comfort: ComfortLevel = ComfortLevel.STANDARD,
                  constraint_distribution: ConstraintDistribution = ConstraintDistribution.STANDARD,
-                 power_restrictions: List[PowerRestrictionItem] = None) -> SimulationResult:
+                 power_restrictions: List[PowerRestrictionItem] = None,
+                 temporary_speed_limits: List[Tuple[float, float, float]] = None) -> SimulationResult:
         """
         Run full train simulation.
         
@@ -359,12 +369,15 @@ class TrainSimulator:
             comfort: Comfort level
             constraint_distribution: How to distribute margins
             power_restrictions: Power restriction items
+            temporary_speed_limits: Optional list of (start_m, end_m, speed_ms)
         """
         # Calculate total distance
-        total_distance = sum(seg.length * 1000 for seg in path)  # Convert to meters
+        total_distance = sum(seg.length for seg in path)
         
         # Compute MRSP
-        mrsp = self.compute_mrsp(path, rolling_stock)
+        mrsp = self.compute_mrsp(
+            path, rolling_stock, temporary_speed_limits=temporary_speed_limits
+        )
         
         # Run base simulation (maximum effort, no margins)
         base_result = self._simulate_run(
@@ -374,18 +387,23 @@ class TrainSimulator:
         )
         
         # Run provisional simulation (with margins)
-        provisional_result = self._simulate_run(
-            total_distance, rolling_stock, mrsp,
-            schedule, initial_speed, comfort, power_restrictions,
-            use_margins=True, margins=margins
-        )
+        if margins and margins.values:
+            provisional_result = self._apply_margins(base_result, margins, schedule)
+        else:
+            provisional_result = ReportTrain(
+                positions=list(base_result.positions),
+                times=list(base_result.times),
+                speeds=list(base_result.speeds),
+                energy_consumption=base_result.energy_consumption,
+                path_item_times=list(base_result.path_item_times),
+            )
         
         # Final simulation (with schedule constraints)
-        final_result = provisional_result  # For now, same as provisional
+        final_result = provisional_result
         
-        # Generate signal and zone updates
-        signal_updates = self._generate_signal_updates(path, base_result)
-        zone_updates = self._generate_zone_updates(path, base_result, rolling_stock.length)
+        # Generate signal and zone updates from the final scheduled journey
+        signal_updates = self._generate_signal_updates(path, final_result)
+        zone_updates = self._generate_zone_updates(path, final_result, rolling_stock.length)
         
         return SimulationResult(
             base=base_result,
@@ -394,6 +412,78 @@ class TrainSimulator:
             mrsp=mrsp,
             signal_updates=signal_updates,
             zone_updates=zone_updates
+        )
+
+    def _apply_margins(
+        self,
+        base: ReportTrain,
+        margins: SimulationMargins,
+        schedule: List[SimulationScheduleItem] = None,
+    ) -> ReportTrain:
+        """Apply requested timing margins to running intervals while preserving stop dwell times."""
+        if len(base.times) < 2:
+            return base
+
+        # Separate running time from stationary dwell time.
+        running_time = 0.0
+        for i in range(1, len(base.times)):
+            dt = base.times[i] - base.times[i - 1]
+            dp = base.positions[i] - base.positions[i - 1]
+            if dp > 0:
+                running_time += dt
+
+        if running_time <= 0:
+            return base
+
+        # Calculate total extra margin seconds across margin zones or single margin value.
+        if margins.boundaries and len(margins.values) > 1:
+            extra_seconds = 0.0
+            total_dist = base.positions[-1]
+            zone_bounds = [0.0] + list(margins.boundaries) + [total_dist]
+            for idx, (z_start, z_end) in enumerate(zip(zone_bounds, zone_bounds[1:])):
+                if z_end <= z_start:
+                    continue
+                margin_val = margins.values[min(idx, len(margins.values) - 1)]
+                zone_run = 0.0
+                for i in range(1, len(base.times)):
+                    dp = base.positions[i] - base.positions[i - 1]
+                    if dp > 0 and z_start <= base.positions[i] <= z_end:
+                        zone_run += base.times[i] - base.times[i - 1]
+                extra_seconds += max(0.0, margin_val.calculate_margin_seconds(
+                    (z_end - z_start) / 1000.0, zone_run
+                ))
+        else:
+            margin_val = margins.values[0]
+            extra_seconds = max(0.0, margin_val.calculate_margin_seconds(
+                base.positions[-1] / 1000.0, running_time
+            ))
+
+        scale = (running_time + extra_seconds) / running_time
+        new_times = [base.times[0]]
+        new_speeds = [base.speeds[0]]
+        for i in range(1, len(base.times)):
+            dt = base.times[i] - base.times[i - 1]
+            dp = base.positions[i] - base.positions[i - 1]
+            if dp > 0:
+                new_times.append(new_times[-1] + dt * scale)
+                new_speeds.append(base.speeds[i] / scale if base.speeds[i] > 0 else 0.0)
+            else:
+                new_times.append(new_times[-1] + dt)
+                new_speeds.append(base.speeds[i])
+
+        schedule_positions = [item.position for item in (schedule or [])]
+        path_item_times = []
+        for pos in schedule_positions:
+            idx = bisect_left(base.positions, pos)
+            idx = min(idx, len(new_times) - 1)
+            path_item_times.append(new_times[idx])
+
+        return ReportTrain(
+            positions=list(base.positions),
+            times=new_times,
+            speeds=new_speeds,
+            energy_consumption=base.energy_consumption,
+            path_item_times=path_item_times,
         )
     
     def _simulate_run(self,
@@ -418,7 +508,7 @@ class TrainSimulator:
         current_time = 0.0
         total_energy = 0.0
         
-        schedule_items = schedule or []
+        schedule_items = list(schedule or [])
         schedule_positions = [item.position for item in schedule_items]
         path_item_times = []
         
@@ -426,41 +516,31 @@ class TrainSimulator:
             # Get target speed from MRSP
             target_speed = mrsp.get_speed_at(current_position)
             
-            # Check for upcoming stops
-            stop_distance = float('inf')
-            for item in schedule_items:
-                if item.position > current_position:
-                    stop_distance = min(stop_distance, item.position - current_position)
-                    if item.stop_duration and item.stop_duration > 0:
-                        target_speed = 0.0
-                    break
-            
-            # Calculate braking distance for current speed
-            braking_dist = rolling_stock.get_braking_distance(current_speed, 0.0)
-            
-            # Decide acceleration/deceleration
-            if stop_distance <= braking_dist * 1.1:  # Start braking with 10% margin
-                # Braking phase
-                decel = rolling_stock.const_gamma
-                acceleration = -decel
+            stop = next((item for item in schedule_items
+                         if item.position > current_position and item.stop_duration), None)
+            stop_position = stop.position if stop else total_distance
+            stop_distance = stop_position - current_position
+            # Keep a small approach speed and land exactly on the stop below.
+            target_speed = min(target_speed, math.sqrt(2 * rolling_stock.const_gamma * stop_distance))
+            if current_speed > target_speed:
+                acceleration = -rolling_stock.const_gamma
             elif current_speed < target_speed:
                 # Acceleration phase
                 conditions = EffortCurveConditions(comfort=comfort)
                 acceleration = rolling_stock.get_max_acceleration(
                     current_speed, 0.0, None, conditions
                 )
-            elif current_speed > target_speed:
-                # Coasting/braking to target
-                acceleration = -rolling_stock.const_gamma * 0.5
             else:
                 # Cruising
                 acceleration = 0.0
             
             # Apply time step
-            new_speed = max(0.0, current_speed + acceleration * self.time_step)
+            new_speed = min(target_speed, max(0.0, current_speed + acceleration * self.time_step))
             avg_speed = (current_speed + new_speed) / 2
             
-            distance_step = avg_speed * self.time_step
+            distance_step = min(stop_distance, avg_speed * self.time_step)
+            if distance_step == stop_distance:
+                new_speed = 0.0
             current_position += distance_step
             current_time += self.time_step
             current_speed = new_speed
@@ -492,10 +572,9 @@ class TrainSimulator:
                     schedule_items.remove(item)
                     break
             
-            # Safety check for infinite loop
-            if current_time > 86400:  # Max 24 hours
-                break
-        
+            if current_time > 86400 and current_position < total_distance:
+                raise ValueError("Journey exceeds the 24-hour simulation limit")
+
         # Ensure all path items have times
         while len(path_item_times) < len(schedule_positions):
             path_item_times.append(current_time)
@@ -517,7 +596,7 @@ class TrainSimulator:
             if segment.entry_signal_id:
                 # Find when train reaches signal position
                 for i, pos in enumerate(result.positions):
-                    if pos >= segment.start_position * 1000:  # Convert km to m
+                    if pos >= segment.start_position:
                         updates.append(SignalUpdate(
                             signal_id=segment.entry_signal_id,
                             time=result.times[i],
@@ -534,33 +613,23 @@ class TrainSimulator:
         """Generate zone occupancy changes"""
         updates = []
         
-        current_position = 0.0
+        offset = 0.0
         for segment in path:
-            for block_id in segment.block_section_ids:
-                # Entry when head enters
-                for i, pos in enumerate(result.positions):
-                    if pos >= current_position:
-                        updates.append(ZoneUpdate(
-                            zone_id=block_id,
-                            time=result.times[i],
-                            position=pos,
-                            is_entry=True
-                        ))
-                        break
-                
-                # Exit when tail clears
-                for i, pos in enumerate(result.positions):
-                    if pos >= current_position + segment.length * 1000 + train_length:
-                        updates.append(ZoneUpdate(
-                            zone_id=block_id,
-                            time=result.times[i],
-                            position=pos,
-                            is_entry=False
-                        ))
-                        break
-            
-            current_position += segment.length * 1000
-        
+            lengths = segment.block_lengths
+            if not lengths and segment.block_section_ids:
+                lengths = [segment.length / len(segment.block_section_ids)] * len(segment.block_section_ids)
+            for block_id, length in zip(segment.block_section_ids, lengths):
+                # At a dwell boundary the next block is entered on departure.
+                entry = max(0, bisect_right(result.positions, offset) - 1)
+                if result.positions[entry] < offset:
+                    entry += 1
+                offset += length
+                clear = min(offset + train_length, result.positions[-1])
+                exit_index = bisect_left(result.positions, clear)
+                updates.append(ZoneUpdate(block_id, result.times[entry], offset - length, True))
+                updates.append(ZoneUpdate(block_id, result.times[exit_index], clear, False))
+            if not lengths:
+                offset += segment.length
         return updates
 
 
