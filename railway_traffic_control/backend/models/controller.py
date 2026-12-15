@@ -288,7 +288,7 @@ class SectionController:
             self.plan_trip(train, destinations[train.id])
 
     def plan_trip(self, train: Train, destination: str):
-        from .rolling_stock import build_default_rolling_stock_catalog, reconcile_rolling_stock_for_train
+        from .trains import build_default_rolling_stock_catalog, reconcile_rolling_stock_for_train
         from .simulation import TrainSimulator
 
         origin = train.current_station_id
@@ -606,7 +606,7 @@ class SectionController:
 
     def apply_reroute(self, train_id: str, station_sequence: List[str]):
         """Update remaining route from current station while preserving traversed stops."""
-        from .rolling_stock import build_default_rolling_stock_catalog, reconcile_rolling_stock_for_train
+        from .trains import build_default_rolling_stock_catalog, reconcile_rolling_stock_for_train
         from .simulation import TrainSimulator
 
         train = self.trains.get(train_id)

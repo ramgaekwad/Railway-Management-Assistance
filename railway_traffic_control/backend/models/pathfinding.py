@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 import math
 
 from .infrastructure import Track, Station, Junction, BlockSection, Signal
-from .rolling_stock import RollingStock, SignalingSystem, LoadingGaugeType
+from .trains import RollingStock, SignalingSystem, LoadingGaugeType
 
 
 class PathfindingStatus(Enum):

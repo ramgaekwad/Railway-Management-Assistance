@@ -17,7 +17,7 @@ from typing import List, Dict, Optional, Tuple, Set
 from datetime import datetime, timedelta
 from enum import Enum
 
-from .rolling_stock import RollingStock, ComfortLevel, build_default_rolling_stock_catalog, reconcile_rolling_stock_for_train
+from .trains import RollingStock, ComfortLevel, build_default_rolling_stock_catalog, reconcile_rolling_stock_for_train
 from .pathfinding import (
     Pathfinder, InfrastructureGraph, PathfindingResult, PathfindingStatus,
     PathSegment, ConflictDetector, RouteRequirement, ConflictInfo

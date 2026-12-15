@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 import math
 from bisect import bisect_left, bisect_right
 
-from .rolling_stock import RollingStock, EffortCurveConditions, ComfortLevel
+from .trains import RollingStock, EffortCurveConditions, ComfortLevel
 from .pathfinding import PathSegment
 from .infrastructure import Track, BlockSection
 

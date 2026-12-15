@@ -9,7 +9,7 @@ import random
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from .rolling_stock import build_default_rolling_stock_catalog, reconcile_rolling_stock_for_train
+from .trains import build_default_rolling_stock_catalog, reconcile_rolling_stock_for_train
 
 TIME_SCALE_TICKS = 10  # 0.1 second integer precision for CP-SAT
 

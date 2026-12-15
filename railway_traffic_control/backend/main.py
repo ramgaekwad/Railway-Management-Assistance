@@ -16,8 +16,12 @@ import threading
 import time
 import uuid
 
-from models.infrastructure import WeatherConditions
-from models.trains import Train, TrainType, TrainStatus
+from models.infrastructure import SignalingSimulator, WeatherConditions, ZoneStatus
+from models.trains import (
+    Train, TrainType, TrainStatus, RollingStock,
+    build_default_rolling_stock_catalog, create_high_speed_train,
+    create_freight_locomotive, create_commuter_train, ComfortLevel,
+)
 from models.controller import SectionController
 from database.checkpoint import (
     count_events, list_runs, load_all_events, load_events,
@@ -25,14 +29,8 @@ from database.checkpoint import (
 )
 
 # OSRD-inspired modules
-from models.rolling_stock import (
-    RollingStock, build_default_rolling_stock_catalog,
-    create_high_speed_train, create_freight_locomotive,
-    create_commuter_train, ComfortLevel
-)
 from models.pathfinding import ConflictDetector, PathfindingStatus, Pathfinder, build_graph_from_controller
 from models.simulation import TrainSimulator, MarginValue, MarginType, SimulationMargins
-from models.signaling import SignalingSimulator, ZoneStatus
 from models.stdcm import TimetableManager, create_stdcm_request
 from models.world_simulation import TimeScale, WeatherType
 from models.dispatch import (

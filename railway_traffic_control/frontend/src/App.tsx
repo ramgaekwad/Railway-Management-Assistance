@@ -2,11 +2,9 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import './App.css';
 import TrackVisualization from './components/TrackVisualization';
 import OperationsInsights from './components/OperationsInsights';
-import TrainList from './components/TrainList';
-import ConflictAlerts from './components/ConflictAlerts';
-import ControlPanel from './components/ControlPanel';
+import TrainList, { ConflictAlerts } from './components/TrainList';
+import ControlPanel, { WorldControls } from './components/ControlPanel';
 import AddTrainModal from './components/AddTrainModal';
-import WorldControls from './components/WorldControls';
 import { Train, Infrastructure, Conflict, WorldState, TimeScale, WeatherType } from './types';
 import { RailwayAPI, extractApiError } from './services/api';
 

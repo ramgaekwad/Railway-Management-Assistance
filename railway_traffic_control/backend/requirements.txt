@@ -1,9 +1,9 @@
 # Backend dependencies
-fastapi==0.104.1
-uvicorn[standard]==0.24.0
-websockets==12.0
-pydantic==2.10.5
-python-multipart==0.0.6
+fastapi>=0.133.0,<=0.141.1
+uvicorn[standard]>=0.34.0,<1.0.0
+websockets>=15.0.1,<16.0.0
+pydantic>=2.12.5,<3.0.0
+python-multipart>=0.0.9,<1.0.0
 
 # OSRD-inspired feature dependencies
 numpy>=1.24.0              # Physics calculations, numerical operations
@@ -11,3 +11,4 @@ scipy>=1.11.0              # Advanced pathfinding, optimization
 networkx>=3.1              # Graph-based pathfinding algorithms
 ortools==9.15.6755         # CP-SAT constraint programming dispatch solver
 xgboost>=2.1.0             # Held-out delay prediction evaluation
+httpx>=0.28.1,<0.29.0      # FastAPI TestClient & async HTTP testing
