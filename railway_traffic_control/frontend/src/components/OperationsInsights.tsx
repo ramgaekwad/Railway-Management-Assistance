@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { Infrastructure } from '../types';
+import { Infrastructure, Train } from '../types';
 import { RailwayAPI, extractApiError } from '../services/api';
 
 interface Props {
   mode: 'replay' | 'infra';
   infrastructure: Infrastructure;
+  trains: Train[];
   onInfrastructureUpdated: () => Promise<void>;
   onError: (msg: string) => void;
 }
@@ -15,9 +16,22 @@ const COLORS = ['#2563eb', '#dc2626', '#059669', '#d97706', '#7c3aed', '#0891b2'
 const OperationsInsights: React.FC<Props> = ({
   mode,
   infrastructure,
+  trains,
   onInfrastructureUpdated,
   onError,
 }) => {
+  const [pendingPlatform,setPendingPlatform] = useState<string | null>(null);
+  async function togglePlatform(stationId: string, platformId: string, operational: boolean) {
+    setPendingPlatform(platformId);
+    try {
+      await RailwayAPI.setPlatformStatus(stationId, platformId, operational);
+      await onInfrastructureUpdated();
+    } catch (err) {
+      onError(extractApiError(err, 'Could not update platform.'));
+    } finally {
+      setPendingPlatform(null);
+    }
+  }
   const [events, setEvents] = useState<any[]>([]);
   const [replay, setReplay] = useState<any | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<number | undefined>(undefined);
@@ -102,7 +116,7 @@ const OperationsInsights: React.FC<Props> = ({
       loadReplay(selectedRunId);
     } else {
       replayAbortRef.current?.abort();
-      loadBenchmarks();
+      setLoading(false);
     }
     return () => {
       replayAbortRef.current?.abort();
@@ -281,7 +295,7 @@ const OperationsInsights: React.FC<Props> = ({
       <div className="insights-header">
         <h3>🛠️ Editable Infrastructure & Dispatch Benchmarks</h3>
         <button className="btn-small btn-primary" onClick={loadBenchmarks} disabled={loading}>
-          {loading ? 'Running...' : '↻ Re-run Benchmarks'}
+          {loading ? 'Running...' : benchmarks.length ? 'Run again' : 'Run benchmarks'}
         </button>
       </div>
 
@@ -343,6 +357,26 @@ const OperationsInsights: React.FC<Props> = ({
         </div>
       </div>
 
+      <div className="insights-section">
+        <h4>Platform availability</h4>
+        <div className="platform-grid">
+          {infrastructure.stations.map(station => <section key={station.id}>
+            <strong>{station.name}</strong>
+            {station.platforms.map(platform => {
+              const occupant = trains.find(t => t.current_station_id === station.id && t.allocated_platform_id === platform.id);
+              const open = platform.is_operational !== false;
+              return <div key={platform.id}>
+                <span>Platform {platform.platform_number} · {platform.length} m</span>
+                <button disabled={!!occupant || !!pendingPlatform}
+                  aria-label={(open ? 'Close ' : 'Reopen ') + station.name + ' platform ' + platform.platform_number}
+                  onClick={() => togglePlatform(station.id,platform.id,!open)}>
+                  {occupant?.id || (pendingPlatform === platform.id ? 'Saving…' : open ? 'Close' : 'Reopen')}
+                </button>
+              </div>;
+            })}
+          </section>)}
+        </div>
+      </div>
       <div className="insights-section">
         <h4>Deterministic Dispatch Benchmarks (FCFS vs Priority vs Custom Search vs OR-Tools CP-SAT)</h4>
         <div className="insights-table-wrap">

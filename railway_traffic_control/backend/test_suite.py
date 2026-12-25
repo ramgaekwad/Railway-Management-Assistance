@@ -62,6 +62,77 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text[:200])
         return response.json()
 
+    def test_dispatch_review_timetable_change_and_delay_breakdown(self):
+        proposal = self.post("v2/dispatch/what-if", {"method": "cpsat"})
+        url = "/api/v2/dispatch/proposals/" + proposal["proposal_id"]
+        self.assertEqual(self.client.get(url + "/review").json()["status"], "pending_approval")
+        for method in ("fcfs", "priority", "custom_search", "cpsat"):
+            for timing in proposal["comparison"][method]["service_timings"].values():
+                self.assertAlmostEqual(timing["projected_delay_seconds"],
+                    timing["current_delay_seconds"] + timing["hold_seconds"] + timing["detour_extra_seconds"],
+                    delta=0.02)
+        self.client.patch("/api/trains/EXP_001/schedule",
+                          json={"end_station_id": "STA_E", "departure_minutes": 10}).raise_for_status()
+        self.assertEqual(self.client.get(url + "/review").json()["status"], "stale")
+        self.assertEqual(proposal["status"], main.dispatch_proposals[proposal["proposal_id"]]["status"])
+        self.assertEqual(self.client.post(url + "/approve").status_code, 409)
+        self.assertFalse(main.controller.dispatch_holds)
+
+    def test_review_shows_other_decisions_and_expiry(self):
+        for action, expected in [("reject", "rejected"), ("approve", "approved"), (None, "stale")]:
+            proposal = self.post("v2/dispatch/what-if", {"method": "cpsat"})
+            url = "/api/v2/dispatch/proposals/" + proposal["proposal_id"]
+            if action:
+                self.client.post(url + "/" + action).raise_for_status()
+            else:
+                main.controller.world.clock.current_time += timedelta(minutes=16)
+            self.assertEqual(self.client.get(url + "/review").json()["status"], expected)
+
+    def test_preview_plan_platform_and_timed_departure(self):
+        plan = dict(NEW, via_station_id="STA_B", dwell_seconds=95, departure_minutes=2, platform_id="PF_A1")
+        preview = self.post("v2/trains/preview", plan)["schedule"]
+        self.assertEqual([s["station_id"] for s in preview["stops"]], ["STA_A", "STA_B", "STA_C"])
+        self.assertEqual(preview["stops"][1]["dwell_time"], 95)
+        self.assertNotIn(NEW["id"], main.controller.schedules)
+        platform = main.controller.stations["STA_A"].platforms[0]
+        self.assertIsNone(platform.current_occupancy)
+        self.post("trains/add", plan)
+        self.assertEqual(platform.current_occupancy.train_id, NEW["id"])
+        self.assertEqual(self.client.post("/api/trains/add", json=dict(plan, id="other")).status_code, 409)
+        self.assertNotIn("other", main.controller.trains)
+        url = "/api/infrastructure/stations/STA_A/platforms/PF_A1"
+        self.assertEqual(self.client.patch(url, json={"is_operational": False}).status_code, 409)
+        self.post("trains/TRAIN_123/start")
+        main.advance_simulation(119)
+        self.assertIsNone(main.controller.trains[NEW["id"]].current_track_id)
+        main.advance_simulation(2)
+        self.assertEqual(main.controller.trains[NEW["id"]].current_track_id, "TRK_AB")
+        self.assertIsNone(platform.current_occupancy)
+        self.assertEqual(self.client.patch(url, json={"is_operational": False}).status_code, 200)
+        self.assertEqual(self.client.post("/api/trains/add", json=dict(plan, id="other")).status_code, 409)
+
+    def test_replan_before_departure_and_refuse_invalid_edits(self):
+        self.post("trains/add", dict(NEW, platform_id="PF_A1"))
+        url = "/api/trains/TRAIN_123/schedule"
+        initial = self.client.get("/api/schedules/TRAIN_123").json()
+        for invalid in [dict(end_station_id="STA_A"), dict(end_station_id="STA_C", via_station_id="STA_D"),
+                        dict(end_station_id="STA_D", via_station_id="STA_F"),
+                        dict(end_station_id="STA_B", platform_id="PF_B1"), dict(end_station_id="STA_B", dwell_seconds=-1)]:
+            self.assertEqual(self.client.patch(url, json=invalid).status_code, 422)
+        self.assertEqual(initial, self.client.get("/api/schedules/TRAIN_123").json())
+        self.assertEqual(main.controller.trains[NEW["id"]].allocated_platform_id, "PF_A1")
+        data = dict(end_station_id="STA_D", via_station_id="STA_B", dwell_seconds=90)
+        preview = self.post("v2/trains/TRAIN_123/preview", data)["schedule"]
+        self.assertEqual(preview["stops"][1]["station_id"], "STA_B")
+        reverse = self.post("v2/trains/preview", dict(NEW, id="reverse", start_station_id="STA_C",
+                            via_station_id="STA_F", end_station_id="STA_A"))
+        self.assertEqual(reverse["schedule"]["stops"][1]["station_id"], "STA_F")
+        self.assertEqual(self.client.patch(url, json=data).json()["schedule"], preview)
+        self.assertIsNone(main.controller.stations["STA_A"].platforms[0].current_occupancy)
+        self.post("trains/TRAIN_123/start")
+        self.post("trains/TRAIN_123/stop")
+        self.assertEqual(self.client.patch(url, json=data).status_code, 409)
+
     def test_add_stop_resume_delete(self):
         train = self.post("trains/add", NEW)["train"]
         self.assertEqual(train["status"], "stopped")

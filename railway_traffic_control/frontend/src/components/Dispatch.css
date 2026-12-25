@@ -1,0 +1,33 @@
+﻿.dispatch-side { display: grid; gap: 18px; min-width: 0; }
+.dispatch-card { padding: 20px; overflow-wrap: anywhere; }
+.dispatch-card h3 { font-size: 17px; letter-spacing: -.35px; }
+.dispatch-card h3:not(:first-child), .dispatch-card h4:not(:first-child) { margin-top: 18px; }
+.dispatch-card p { margin: 8px 0 14px; color: var(--muted); font-size: 13px; }
+.dispatch-card details { border-top: 1px solid var(--line); padding: 12px 0; font-size: 13px; }
+.dispatch-card summary { font-weight: 600; cursor: pointer; }
+.dispatch-card article { border-left: 3px solid #e69b3f; padding: 0 12px; margin-top: 15px; }
+.dispatch-card li { margin: 6px 0 0 18px; }
+.dispatch-card select { max-width: 100%; }
+.dispatch-scroll { overflow-x: auto; margin: 14px 0; border: 1px solid var(--line); border-radius: 9px; }
+.dispatch-card table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.dispatch-card caption { text-align: left; padding: 10px; color: var(--muted); }
+.dispatch-card th, .dispatch-card td { padding: 11px 10px; text-align: left; vertical-align: top; overflow-wrap: normal; }
+.dispatch-card td { border-top: 1px solid var(--line); }
+.dispatch-card th { background: var(--neutral-100); color: var(--muted); font-size: 12px; }
+.dispatch-card small { display: block; font-size: 12px; color: var(--muted); }
+.dispatch-card .inspect { padding: 0; border: none; background: transparent; color: var(--accent); text-align: left; }
+.dispatch-card .review-row, .decision { background: var(--selected); }
+.review-row td:first-child { box-shadow: inset 3px 0 var(--accent); }
+.decision, .decision-note { border-radius: 8px; padding: 14px; }
+.decision-note, .dispatch-card [role=alert] { background: var(--neutral-100); border-left: 3px solid #d97706; padding: 10px; }
+.dispatch-card .job-status { margin-top: 12px; }
+.job-status progress { accent-color: var(--accent); max-width: 50%; }
+@media (max-width: 680px) {
+  .dispatch-card { padding: 14px; }
+  .dispatch-card td, .dispatch-card th { padding: 8px; }
+  .dispatch-card table { min-width: 550px; }
+  .dispatch-side table { min-width: 280px; }
+}
+
+.proposal-history { margin-top: 12px; font-size: 13px; }
+.proposal-history select { flex: 1; min-width: 140px; }

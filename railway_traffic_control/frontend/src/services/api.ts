@@ -1,6 +1,9 @@
+import type { Proposal } from './dispatch';
 import axios from "axios";
 import {
   Infrastructure,
+  TrainSchedule,
+  TrainDraft,
   Train,
   Conflict,
   WorldState,
@@ -8,7 +11,10 @@ import {
   WeatherType,
 } from "../types";
 
-const API_BASE = "http://localhost:8000/api";
+import { endpoints } from "./connection";
+
+const { api: API_BASE, socket: SOCKET_URL } = endpoints(import.meta.env.VITE_BACKEND_ORIGIN);
+export { SOCKET_URL };
 
 export function extractApiError(error: any, fallback: string): string {
   const detail = error?.response?.data?.detail;
@@ -20,23 +26,23 @@ export function extractApiError(error: any, fallback: string): string {
 }
 
 export class RailwayAPI {
-  static async getInfrastructure(): Promise<Infrastructure> {
-    const response = await axios.get(`${API_BASE}/infrastructure`);
+  static async getInfrastructure(signal?: AbortSignal): Promise<Infrastructure> {
+    const response = await axios.get(`${API_BASE}/infrastructure`, { signal, timeout: 10000 });
     return response.data;
   }
 
-  static async getTrains(): Promise<Train[]> {
-    const response = await axios.get(`${API_BASE}/trains`);
+  static async getTrains(signal?: AbortSignal): Promise<Train[]> {
+    const response = await axios.get(`${API_BASE}/trains`, { signal, timeout: 10000 });
     return response.data;
   }
 
-  static async getConflicts(): Promise<Conflict[]> {
-    const response = await axios.get(`${API_BASE}/conflicts`);
+  static async getConflicts(signal?: AbortSignal): Promise<Conflict[]> {
+    const response = await axios.get(`${API_BASE}/conflicts`, { signal, timeout: 10000 });
     return response.data;
   }
 
-  static async getRecommendations(): Promise<any[]> {
-    const response = await axios.get(`${API_BASE}/recommendations`);
+  static async getRecommendations(signal?: AbortSignal): Promise<any[]> {
+    const response = await axios.get(`${API_BASE}/recommendations`, { signal, timeout: 10000 });
     return response.data;
   }
 
@@ -47,7 +53,25 @@ export class RailwayAPI {
     await axios.post(`${API_BASE}/trains/${trainId}/update_position`, position);
   }
 
-  static async getSchedules(): Promise<any[]> {
+  static async previewJourney(data: TrainDraft, editId?: string): Promise<{train: Train; schedule: TrainSchedule}> {
+    const path = editId ? '/' + encodeURIComponent(editId) : '';
+    return (await axios.post(API_BASE + '/v2/trains' + path + '/preview', data)).data;
+  }
+
+  static async updateSchedule(id: string, data: TrainDraft) {
+    return (await axios.patch(API_BASE + '/trains/' + encodeURIComponent(id) + '/schedule', data)).data;
+  }
+
+  static async getSchedule(id: string, signal: AbortSignal): Promise<TrainSchedule> {
+    return (await axios.get(API_BASE + '/schedules/' + encodeURIComponent(id), { signal, timeout: 10000 })).data;
+  }
+
+  static async setPlatformStatus(station: string, platform: string, operational: boolean) {
+    await axios.patch(API_BASE + '/infrastructure/stations/' + station + '/platforms/' + platform,
+      { is_operational: operational });
+  }
+
+  static async getSchedules(): Promise<TrainSchedule[]> {
     const response = await axios.get(`${API_BASE}/schedules`);
     return response.data;
   }
@@ -96,8 +120,8 @@ export class RailwayAPI {
   // World Simulation API (Transport Fever 2 style)
   // ============================================
 
-  static async getWorldState(): Promise<WorldState> {
-    const response = await axios.get(`${API_BASE}/world`);
+  static async getWorldState(signal?: AbortSignal): Promise<WorldState> {
+    const response = await axios.get(`${API_BASE}/world`, { signal, timeout: 10000 });
     return response.data;
   }
 
@@ -157,13 +181,28 @@ export class RailwayAPI {
     return response.data;
   }
 
+  static async submitEvaluation() {
+    return (await axios.post(API_BASE + '/v2/jobs/evaluate-predictor')).data;
+  }
+
+  static async recentProposals(): Promise<Proposal[]> {
+    const {data} = await axios.get<{proposals:Proposal[]}>(API_BASE + '/v2/dispatch/proposals', {timeout:10000});
+    return data.proposals.filter(p => p.provenance === 'v2' && p.target === 'live_state')
+      .slice(-10).reverse();
+  }
+
+  static async reviewProposal(id: string, signal: AbortSignal): Promise<{status: string; reason?: string}> {
+    return (await axios.get(API_BASE + '/v2/dispatch/proposals/' + encodeURIComponent(id) + '/review',
+      { signal, timeout: 6000 })).data;
+  }
+
   static async submitBenchmarksJob(): Promise<any> {
     const response = await axios.post(`${API_BASE}/v2/jobs/benchmarks`);
     return response.data;
   }
 
   static async getOptimizationJob(jobId: string, signal?: AbortSignal): Promise<any> {
-    const response = await axios.get(`${API_BASE}/v2/jobs/${jobId}`, { signal });
+    const response = await axios.get(`${API_BASE}/v2/jobs/${jobId}`, { signal, timeout: 10000 });
     return response.data;
   }
 

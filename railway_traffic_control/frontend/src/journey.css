@@ -1,0 +1,36 @@
+﻿.planner {
+  margin: auto;
+  width: min(580px,94vw);
+  max-height: 90dvh;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 24px 70px #03132650;
+  font-size: 14px;
+}
+.planner::backdrop { background: #06152799; backdrop-filter: blur(3px); }
+.planner form { padding: 20px; }
+.plan-step { font-weight: 700; color: var(--accent); margin-bottom: 18px; }
+.plan-grid, .platform-grid { display: grid; gap: 16px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.plan-grid label { font-size: 13px; color: var(--muted); font-weight: 600; }
+.plan-grid input, .plan-grid select { display: block; width: 100%; margin-top: 5px; height: 42px; color: var(--ink); font-weight: 500; }
+.plan-footer, .platform-grid section > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.plan-footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.plan-note, .plan-summary { grid-column: 1/-1; }
+.plan-note, .plan-summary p { color: var(--muted); font-size: 13px; }
+.planner .modal-error { margin: 12px 0 0; }
+.journey { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.journey ol { list-style: none; margin: 12px 0 8px 5px; }
+.journey li { position: relative; padding: 0 0 12px 18px; border-left: 2px solid var(--line); }
+.journey li:last-child { border-color: transparent; }
+.journey li::before { content: ''; position: absolute; top: 4px; left: -6px; width: 6px; height: 6px; border: 2px solid var(--accent); background: var(--surface); border-radius: 50%; }
+.journey small { display: block; color: var(--muted); font-size: 12px; }
+.platform-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,280px),1fr)); }
+.platform-grid section { padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
+.platform-grid section > div { margin-top: 8px; font-size: 13px; }
+.platform-grid button { padding: 5px 9px; }
+@media (max-width: 520px) {
+  .plan-grid { grid-template-columns: minmax(0,1fr); gap: 10px; }
+  .planner form { padding: 14px; }
+}

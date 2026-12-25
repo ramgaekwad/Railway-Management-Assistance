@@ -123,12 +123,14 @@ class TrainSchedule:
     scheduled_duration: int = 0  # minutes
     days_of_operation: List[str] = field(default_factory=list)
     service_class: str = "mail_express"
+    via_station_id: Optional[str] = None
     
     def to_dict(self) -> Dict:
         return {
             "id": self.id,
             "train_id": self.train_id,
             "route_name": self.route_name,
+            "via_station_id": self.via_station_id,
             "stops": [stop.to_dict() for stop in self.stops],
             "alternate_routes": [route.to_dict() for route in self.alternate_routes],
             "scheduled_distance": self.scheduled_distance,

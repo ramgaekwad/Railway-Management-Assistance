@@ -390,6 +390,8 @@ def evaluate_dispatch_plan(
             "arrival_s": round(completion_s, 2),
             "hold_seconds": round(hold_s, 2),
             "detour_extra_seconds": round(detour_extra, 2),
+            "current_delay_seconds": round(svc.current_delay_s, 2),
+            "projected_delay_seconds": round(total_delay, 2),
             "route_index": r_idx,
         }
 
@@ -1418,6 +1420,11 @@ def compute_scenario_signature(controller) -> Dict[str, Any]:
                 "station": t.current_station_id,
                 "track": t.current_track_id,
                 "leg": t.leg_index,
+                "platform": t.allocated_platform_id,
+                "timetable": [
+                    [s.planned_arrival.isoformat(), s.planned_departure.isoformat(), s.dwell_time]
+                    for s in controller.schedules[tid].stops
+                ] if tid in controller.schedules else [],
                 "stops": [s.station_id for s in controller.schedules[tid].stops]
                 if tid in controller.schedules else [],
             }

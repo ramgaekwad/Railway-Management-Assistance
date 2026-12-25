@@ -288,33 +288,54 @@ class SectionController:
             self.plan_trip(train, destinations[train.id])
 
     def plan_trip(self, train: Train, destination: str):
+        schedule = self.build_schedule(train, destination)
+        self.schedules[train.id] = schedule
+        train.status = TrainStatus.STOPPED
+        train.next_station_id = schedule.stops[1].station_id
+
+    def build_schedule(self, train: Train, destination: str, via=None, dwell_seconds=60,
+                       departure_minutes=0) -> TrainSchedule:
+        """Build a preview without changing the live train, timetable or reservations."""
         from .trains import build_default_rolling_stock_catalog, reconcile_rolling_stock_for_train
         from .simulation import TrainSimulator
 
         origin = train.current_station_id
-        result = self.pathfinder.find_path(origin, destination)
-        if not result.path or destination not in self.stations:
+        waypoints = [origin, via, destination] if via else [origin, destination]
+        if len(set(waypoints)) != len(waypoints) or any(s not in self.stations for s in waypoints):
             raise ValueError("Choose distinct stations connected by a route")
+        legs = []
+        for source, target in zip(waypoints, waypoints[1:]):
+            # A via leg must not pass the destination or double back over its inbound route.
+            avoid = {bid for leg in legs for bid in leg.block_section_ids}
+            if target != destination:
+                for edge in self.pathfinder.graph.edges.get(destination, {}).values():
+                    avoid.update(edge["block_sections"])
+            result = self.pathfinder.find_path(source, target, avoid_blocks=avoid)
+            if not result.path:
+                raise ValueError("No connected route between the selected stations")
+            legs.extend(result.path)
         rs = reconcile_rolling_stock_for_train(train, build_default_rolling_stock_catalog())
         sim = TrainSimulator()
-        start = now = self.world.clock.current_time
+        start = now = self.world.clock.current_time + timedelta(minutes=departure_minutes)
         stops = [ScheduleStop(origin, now, now, dwell_time=0)]
-        for leg in result.path:
+        visited = {origin}
+        for leg in legs:
             track = self.tracks[leg.track_id]
             station = track.end_station_id if leg.direction == "forward" else track.start_station_id
+            if station in visited:
+                raise ValueError("This route revisits a station. Choose another intermediate stop.")
+            visited.add(station)
             leg_sim = sim.simulate([leg], rs)
             leg_seconds = leg_sim.final.times[-1] if leg_sim.final.times else (leg.length * 3.6 / min(train.max_speed, leg.max_speed))
             arrival = now + timedelta(seconds=leg_seconds)
-            dwell = 0 if station == destination else 60
+            dwell = 0 if station == destination else dwell_seconds
             now = arrival + timedelta(seconds=dwell)
             stops.append(ScheduleStop(station, arrival, now, dwell_time=dwell))
-        self.schedules[train.id] = TrainSchedule(
+        return TrainSchedule(
             id=f"SCH_{train.id}", train_id=train.id, route_name=f"{origin} to {destination}",
-            stops=stops, scheduled_distance=result.total_distance,
+            stops=stops, scheduled_distance=sum(leg.length for leg in legs),
             scheduled_duration=round((now - start).total_seconds() / 60),
-            service_class=train.train_type.value)
-        train.status = TrainStatus.STOPPED
-        train.next_station_id = stops[1].station_id
+            service_class=train.train_type.value, via_station_id=via)
 
     def get_all_trains(self) -> List[Train]:
         """Get all active trains"""
@@ -342,20 +363,24 @@ class SectionController:
         )
         
         if platform:
-            platform.current_occupancy = PlatformOccupancy(
-                train_id=train_id,
-                occupied_since=now,
-                expected_departure=now + timedelta(minutes=5),
-                occupancy_percentage=min(100, (train.length / platform.max_train_length) * 100),
-                platform_section="full"
-            )
-            train.allocated_platform_id = platform.id
-            logger.info(f"Allocated platform {platform.id} to train {train_id} at station {station_id}")
+            self.assign_platform(train, platform, now)
         else:
             logger.warning(f"No suitable platform available for train {train_id} at station {station_id}")
-        
         return platform
-    
+
+    def assign_platform(self, train, platform, expected_departure):
+        now = self.world.clock.current_time
+        train_id = train.id
+        platform.current_occupancy = PlatformOccupancy(
+            train_id=train_id,
+            occupied_since=now,
+            expected_departure=max(expected_departure, now + timedelta(seconds=train.dwell_remaining)),
+            occupancy_percentage=min(100, (train.length / platform.max_train_length) * 100),
+            platform_section="full"
+        )
+        train.allocated_platform_id = platform.id
+        self.schedules[train_id].stops[train.leg_index].platform_id = platform.id
+
     def release_platform(self, platform_id: str, station_id: str):
         """Release a platform when train departs"""
         if station_id not in self.stations:
@@ -412,6 +437,8 @@ class SectionController:
         return True
 
     def _depart(self, train):
+        if train.leg_index == 0 and self.world.clock.current_time < self.schedules[train.id].stops[0].planned_departure:
+            return
         if self.dispatch_holds.get(train.id, 0.0) > 0.0:
             return
         edge = self.pathfinder.graph.edges[train.current_station_id][train.next_station_id]
@@ -641,6 +668,7 @@ class SectionController:
             new_stops.append(ScheduleStop(v, arrival, now, dwell_time=dwell))
 
         schedule.stops = new_stops
+        schedule.via_station_id = None
         schedule.scheduled_distance = total_dist
         schedule.route_name = f"{new_stops[0].station_id} to {new_stops[-1].station_id}"
         train.next_station_id = station_sequence[1]

@@ -1,553 +1,179 @@
-import React, { useRef, useEffect, useState } from 'react';
-import { Infrastructure, Train } from '../types';
+﻿import { useRef, useState } from 'react';
+import { activeSegment, layoutNetwork, trainPoint } from '../services/schematic';
+import type { Infrastructure, Train } from '../types';
 
 interface Props {
   infrastructure: Infrastructure;
   trains: Train[];
   selectedTrain: string | null;
-  onPositionUpdate: (trainId: string, stationId: string, progress: number) => void;
+  onTrainSelect: (id: string) => void;
 }
 
-interface BlockSectionStatus {
-  id: string;
-  is_occupied: boolean;
-  occupying_train_id?: string;
-  reserved_for_train_id?: string;
-}
+const home = { x: 0, y: 0, zoom: 1 };
 
-const TrackVisualization: React.FC<Props> = ({
-  infrastructure,
-  trains,
-  selectedTrain
-}) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [hoveredTrain, setHoveredTrain] = useState<string | null>(null);
-  const [blockSections, setBlockSections] = useState<Record<string, BlockSectionStatus>>({});
+export default function TrackVisualization({infrastructure, trains, selectedTrain, onTrainSelect}: Props) {
+  const [view, setView] = useState(home);
+  const [fitted, setFitted] = useState(false);
+  const viewport = useRef<HTMLDivElement>(null);
+  const drag = useRef<{x:number; y:number} | null>(null);
+  const zoom = (factor: number) => setView(v => {
+    const next = Math.max(1, Math.min(4, v.zoom * factor));
+    return next === 1 ? home : { x: v.x * next/v.zoom, y: v.y * next/v.zoom, zoom: next };
+  });
+  const { stations, tracks, block_sections = [] } = infrastructure;
+  const [stationId, setStationId] = useState<string | null>(null);
+  const station = stations.find(s => s.id === stationId);
+  const { points, width: mapWidth, height: mapHeight } = layoutNetwork(stations,tracks);
+  const cx = mapWidth/2, cy = mapHeight/2;
+  const pan = (dx:number, dy:number) => setView(v => ({
+    ...v,
+    x: Math.min(cx*(v.zoom-1), Math.max(-cx*(v.zoom-1), v.x+dx)),
+    y: Math.min(cy*(v.zoom-1), Math.max(-cy*(v.zoom-1), v.y+dy)),
+  }));
+  const selected = trains.find(t => t.id === selectedTrain);
+  const segment = activeSegment(selected, tracks);
+  const byTrack = new Map(tracks.map(t => [t.id,t]));
+  const markers = new Map<string, Train[]>();
+  for (const t of trains) {
+    const point = trainPoint(t, byTrack.get(t.current_track_id || ''), points);
+    if (!point) continue;
+    const key = point.join(',');
+    const group = markers.get(key) || [];
+    group.push(t);
+    markers.set(key, group);
+  }
 
-  // Update block sections and signals from WebSocket data
-  useEffect(() => {
-    if (infrastructure.block_sections) {
-      const blockMap: Record<string, BlockSectionStatus> = {};
-      infrastructure.block_sections.forEach((block: any) => {
-        blockMap[block.id] = {
-          id: block.id,
-          is_occupied: block.is_occupied,
-          occupying_train_id: block.occupying_train_id,
-          reserved_for_train_id: block.reserved_for_train_id
-        };
-      });
-      setBlockSections(blockMap);
-    }
-  }, [infrastructure]);
-
-  useEffect(() => {
-    drawVisualization();
-  }, [infrastructure, trains, selectedTrain, hoveredTrain, blockSections]);
-
-  const drawVisualization = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    // Clear canvas
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    // Set canvas size
-    canvas.width = 1400;
-    canvas.height = 800;
-
-    // Draw title
-    ctx.fillStyle = '#2c3e50';
-    ctx.font = 'bold 20px Arial';
-    ctx.fillText('Railway Track Diagram - Double Line Section', 20, 30);
-
-    // Draw legend
-    drawLegend(ctx);
-
-    // Draw track layout with double lines
-    drawDoubleTracks(ctx);
-    drawStations(ctx);
-    drawBlockSections(ctx);
-    drawSignals(ctx);
-    drawTrains(ctx);
-  };
-
-  const drawLegend = (ctx: CanvasRenderingContext2D) => {
-    const legendX = 1100;
-    const legendY = 50;
-    
-    ctx.font = '14px Arial';
-    ctx.fillStyle = '#2c3e50';
-    ctx.fillText('Legend:', legendX, legendY);
-    
-    // Signal aspects
-    const signals = [
-      { color: '#27ae60', text: 'Green - Clear' },
-      { color: '#f39c12', text: 'Yellow - Caution' },
-      { color: '#e74c3c', text: 'Red - Stop' }
-    ];
-    
-    signals.forEach((sig, i) => {
-      ctx.fillStyle = sig.color;
-      ctx.fillRect(legendX, legendY + 20 + i * 25, 15, 15);
-      ctx.fillStyle = '#2c3e50';
-      ctx.font = '12px Arial';
-      ctx.fillText(sig.text, legendX + 20, legendY + 32 + i * 25);
-    });
-    
-    // Block section status
-    ctx.fillStyle = '#3498db';
-    ctx.globalAlpha = 0.2;
-    ctx.fillRect(legendX, legendY + 100, 15, 15);
-    ctx.globalAlpha = 1.0;
-    ctx.fillStyle = '#2c3e50';
-    ctx.fillText('Block Clear', legendX + 20, legendY + 112);
-    
-    ctx.fillStyle = '#e74c3c';
-    ctx.globalAlpha = 0.3;
-    ctx.fillRect(legendX, legendY + 125, 15, 15);
-    ctx.globalAlpha = 1.0;
-    ctx.fillStyle = '#2c3e50';
-    ctx.fillText('Block Occupied', legendX + 20, legendY + 137);
-  };
-
-  const drawDoubleTracks = (ctx: CanvasRenderingContext2D) => {
-    const { tracks } = infrastructure;
-    
-    tracks.forEach((track, index) => {
-      if (track.track_type === 'siding' || track.track_type === 'goods_line') {
-        // Draw single line for sidings
-        const y = 470 + index * 40;
-        drawSingleTrack(ctx, track, y);
-      } else {
-        // Draw double line - UP and DOWN
-        const baseY = 100 + index * 120;
-        
-        // UP line (top)
-        drawTrackLine(ctx, baseY, 'UP', track.direction === 'up');
-        
-        // DOWN line (bottom) 
-        drawTrackLine(ctx, baseY + 40, 'DOWN', track.direction === 'down');
-        
-        // Track label
-        ctx.fillStyle = '#34495e';
-        ctx.font = 'bold 14px Arial';
-        ctx.fillText(track.name, 50, baseY + 20);
-        
-        // Speed limit
-        ctx.fillStyle = '#e74c3c';
-        ctx.font = 'bold 12px Arial';
-        ctx.fillText(`${track.max_speed} km/h`, 50, baseY + 35);
-      }
-    });
-  };
-
-  const drawTrackLine = (ctx: CanvasRenderingContext2D, y: number, direction: string, isActive: boolean) => {
-    // Main track line
-    ctx.strokeStyle = isActive ? '#2c3e50' : '#95a5a6';
-    ctx.lineWidth = isActive ? 4 : 2;
-    ctx.beginPath();
-    ctx.moveTo(200, y);
-    ctx.lineTo(1050, y);
-    ctx.stroke();
-    
-    // Rails (for double line effect)
-    ctx.strokeStyle = isActive ? '#34495e' : '#bdc3c7';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(200, y - 3);
-    ctx.lineTo(1050, y - 3);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(200, y + 3);
-    ctx.lineTo(1050, y + 3);
-    ctx.stroke();
-    
-    // Direction indicator
-    ctx.fillStyle = isActive ? '#3498db' : '#95a5a6';
-    ctx.font = '10px Arial';
-    ctx.fillText(direction, 1060, y + 4);
-    
-    // Draw sleepers for realism
-    for (let x = 200; x <= 1050; x += 30) {
-      ctx.strokeStyle = '#7f8c8d';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x, y - 8);
-      ctx.lineTo(x, y + 8);
-      ctx.stroke();
-    }
-  };
-
-  const drawSingleTrack = (ctx: CanvasRenderingContext2D, track: any, y: number) => {
-    ctx.strokeStyle = '#7f8c8d';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(200, y);
-    ctx.lineTo(1050, y);
-    ctx.stroke();
-    
-    ctx.fillStyle = '#7f8c8d';
-    ctx.font = '11px Arial';
-    ctx.fillText(track.name, 50, y + 4);
-  };
-
-  const drawStations = (ctx: CanvasRenderingContext2D) => {
-    const { stations, tracks } = infrastructure;
-    
-    stations.forEach(station => {
-      // Find main line tracks connected to this station
-      const connectedMainTracks = tracks.filter(
-        track => (track.start_station_id === station.id || track.end_station_id === station.id) &&
-                 track.track_type === 'main_line'
-      );
-
-      connectedMainTracks.forEach((track) => {
-        const trackIndex = tracks.indexOf(track);
-        const baseY = 100 + trackIndex * 120;
-        const isStartStation = track.start_station_id === station.id;
-        const x = isStartStation ? 200 : 1050;
-
-        // Station building (larger and more detailed)
-        const stationColor = station.is_crossing_station ? '#e67e22' : 
-                           station.is_junction ? '#9b59b6' : '#3498db';
-        
-        ctx.fillStyle = stationColor;
-        ctx.fillRect(x - 25, baseY - 35, 50, 30);
-        
-        // Roof
-        ctx.fillStyle = '#c0392b';
-        ctx.beginPath();
-        ctx.moveTo(x - 30, baseY - 35);
-        ctx.lineTo(x, baseY - 50);
-        ctx.lineTo(x + 30, baseY - 35);
-        ctx.closePath();
-        ctx.fill();
-        
-        // Station name
-        ctx.fillStyle = '#2c3e50';
-        ctx.font = 'bold 13px Arial';
-        ctx.textAlign = 'center';
-        ctx.fillText(station.name, x, baseY - 55);
-        
-        // Station code
-        ctx.font = '10px Arial';
-        ctx.fillStyle = '#7f8c8d';
-        ctx.fillText(station.station_code || '', x, baseY - 42);
-        
-        // Platform indicators
-        ctx.fillStyle = '#95a5a6';
-        ctx.fillRect(x - 20, baseY, 40, 4);
-        ctx.fillRect(x - 20, baseY + 40, 40, 4);
-        
-        // Platform numbers
-        ctx.font = '8px Arial';
-        ctx.fillStyle = '#34495e';
-        ctx.fillText('P1', x - 30, baseY + 3);
-        ctx.fillText('P2', x - 30, baseY + 43);
-      });
-    });
-  };
-
-  const drawBlockSections = (ctx: CanvasRenderingContext2D) => {
-    const { tracks } = infrastructure;
-    
-    tracks.forEach((track, trackIndex) => {
-      if (!track.block_sections || track.block_sections.length === 0) return;
-      
-      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 470 + trackIndex * 40;
-      const trackLength = 850; // Visual length on canvas
-      let accumulatedDistance = 0;
-      const totalTrackLength = track.length;
-      
-      track.block_sections.forEach((block: any) => {
-        const blockStartX = 200 + (accumulatedDistance / totalTrackLength) * trackLength;
-        const blockWidth = (block.length / totalTrackLength) * trackLength;
-        
-        // Get block status
-        const blockStatus = blockSections[block.id];
-        const isOccupied = blockStatus?.is_occupied || false;
-        const isReserved = blockStatus?.reserved_for_train_id !== undefined && blockStatus?.reserved_for_train_id !== null;
-        
-        // Draw block section background
-        if (isOccupied) {
-          ctx.fillStyle = '#e74c3c';
-          ctx.globalAlpha = 0.3;
-        } else if (isReserved) {
-          ctx.fillStyle = '#f39c12';
-          ctx.globalAlpha = 0.2;
-        } else {
-          ctx.fillStyle = '#3498db';
-          ctx.globalAlpha = 0.2;
-        }
-        
-        // Draw for both UP and DOWN lines if main line
-        if (track.track_type === 'main_line') {
-          ctx.fillRect(blockStartX, baseY - 15, blockWidth, 30);
-          ctx.fillRect(blockStartX, baseY + 25, blockWidth, 30);
-        } else {
-          ctx.fillRect(blockStartX, baseY - 15, blockWidth, 30);
-        }
-        ctx.globalAlpha = 1.0;
-        
-        // Block section boundary
-        ctx.strokeStyle = '#7f8c8d';
-        ctx.lineWidth = 1;
-        ctx.setLineDash([5, 3]);
-        ctx.beginPath();
-        ctx.moveTo(blockStartX, baseY - 20);
-        ctx.lineTo(blockStartX, baseY + 60);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        
-        // Block name
-        ctx.fillStyle = '#34495e';
-        ctx.font = '9px Arial';
-        ctx.textAlign = 'center';
-        ctx.fillText(block.name, blockStartX + blockWidth / 2, baseY - 18);
-        
-        // Occupation status
-        if (isOccupied && blockStatus?.occupying_train_id) {
-          ctx.fillStyle = '#e74c3c';
-          ctx.font = 'bold 8px Arial';
-          ctx.fillText(`🚂 ${blockStatus.occupying_train_id}`, blockStartX + blockWidth / 2, baseY + 70);
-        }
-        
-        accumulatedDistance += block.length;
-      });
-    });
-  };
-
-  const drawSignals = (ctx: CanvasRenderingContext2D) => {
-    const { tracks } = infrastructure;
-    
-    tracks.forEach((track, trackIndex) => {
-      if (!track.signals || track.signals.length === 0) return;
-      
-      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 470 + trackIndex * 40;
-      const trackLength = 850;
-      const totalTrackLength = track.length;
-      
-      track.signals.forEach((signal: any) => {
-        const signalX = 200 + (signal.position / totalTrackLength) * trackLength;
-        
-        // Signal post
-        ctx.strokeStyle = '#2c3e50';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(signalX, baseY - 25);
-        ctx.lineTo(signalX, baseY - 45);
-        ctx.stroke();
-        
-        // Signal aspect (light)
-        const aspectColor = signal.aspect === 'green' ? '#27ae60' :
-                          signal.aspect === 'yellow' ? '#f39c12' :
-                          signal.aspect === 'double_yellow' ? '#f39c12' :
-                          signal.aspect === 'red' ? '#e74c3c' : '#95a5a6';
-        
-        ctx.fillStyle = aspectColor;
-        ctx.beginPath();
-        ctx.arc(signalX, baseY - 45, 6, 0, 2 * Math.PI);
-        ctx.fill();
-        
-        // Signal glow effect
-        ctx.fillStyle = aspectColor;
-        ctx.globalAlpha = 0.3;
-        ctx.beginPath();
-        ctx.arc(signalX, baseY - 45, 10, 0, 2 * Math.PI);
-        ctx.fill();
-        ctx.globalAlpha = 1.0;
-        
-        // Signal ID
-        ctx.fillStyle = '#34495e';
-        ctx.font = '8px Arial';
-        ctx.textAlign = 'center';
-        ctx.fillText(signal.id.substring(4), signalX, baseY - 50);
-      });
-    });
-  };
-
-  const drawTrains = (ctx: CanvasRenderingContext2D) => {
-    const { tracks } = infrastructure;
-
-    trains.forEach(train => {
-      if (!train.current_track_id && !train.current_station_id) return;
-
-      let track = tracks.find(t => t.id === train.current_track_id);
-      
-      // If train is at station, find a track connected to that station
-      if (!track && train.current_station_id) {
-        track = tracks.find(t => 
-          t.start_station_id === train.current_station_id ||
-          t.end_station_id === train.current_station_id
-        );
-      }
-
-      if (!track) return;
-
-      const trackIndex = tracks.indexOf(track);
-      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 470 + trackIndex * 40;
-      
-      let trainX: number;
-      if (train.current_station_id) {
-        const isAtStart = track.start_station_id === train.current_station_id;
-        trainX = isAtStart ? 200 : 1050;
-      } else {
-        trainX = 200 + (850 * train.progress_on_track);
-      }
-
-      // Determine which line (UP or DOWN) - for now use UP line
-      const trainY = baseY;
-
-      // Draw train locomotive
-      const isSelected = train.id === selectedTrain;
-      const isHovered = train.id === hoveredTrain;
-      
-      // Train body
-      const trainColor = train.type === 'express' ? '#e74c3c' :
-                        train.type === 'superfast' ? '#9b59b6' :
-                        train.type === 'local' ? '#3498db' :
-                        train.type === 'freight' ? '#95a5a6' : '#34495e';
-      
-      ctx.fillStyle = trainColor;
-      if (isSelected || isHovered) {
-        ctx.shadowColor = trainColor;
-        ctx.shadowBlur = 15;
-      }
-      
-      // Locomotive
-      ctx.fillRect(trainX - 20, trainY - 12, 40, 24);
-      
-      // Wheels
-      ctx.fillStyle = '#2c3e50';
-      ctx.beginPath();
-      ctx.arc(trainX - 12, trainY + 12, 4, 0, 2 * Math.PI);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(trainX + 12, trainY + 12, 4, 0, 2 * Math.PI);
-      ctx.fill();
-      
-      // Windows
-      ctx.fillStyle = '#ecf0f1';
-      ctx.fillRect(trainX - 15, trainY - 8, 10, 8);
-      ctx.fillRect(trainX + 5, trainY - 8, 10, 8);
-      
-      // Headlight
-      if (train.headlight_status) {
-        ctx.fillStyle = '#f1c40f';
-        ctx.beginPath();
-        ctx.arc(trainX + 20, trainY, 3, 0, 2 * Math.PI);
-        ctx.fill();
-      }
-      
-      ctx.shadowBlur = 0;
-      
-      // Train ID and speed
-      ctx.fillStyle = '#2c3e50';
-      ctx.font = 'bold 10px Arial';
-      ctx.textAlign = 'center';
-      ctx.fillText(train.id, trainX, trainY - 18);
-      
-      ctx.font = '9px Arial';
-      ctx.fillStyle = train.speed > 0 ? '#27ae60' : '#e74c3c';
-      ctx.fillText(`${Math.round(train.speed)} km/h`, trainX, trainY + 25);
-      
-      // Brake status indicator
-      if (train.brake_status === 'emergency' || train.brake_status === 'applied') {
-        ctx.fillStyle = '#e74c3c';
-        ctx.font = 'bold 8px Arial';
-        ctx.fillText('🛑 BRAKE', trainX, trainY + 35);
-      }
-    });
-  };
-
-  const handleMouseMove = (event: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x = event.clientX - rect.left;
-    const y = event.clientY - rect.top;
-
-    // Check if hovering over a train
-    const { tracks } = infrastructure;
-    let foundHover = false;
-    
-    trains.forEach(train => {
-      if (!train.current_track_id && !train.current_station_id) return;
-
-      let track = tracks.find(t => t.id === train.current_track_id);
-      if (!track && train.current_station_id) {
-        track = tracks.find(t => 
-          t.start_station_id === train.current_station_id ||
-          t.end_station_id === train.current_station_id
-        );
-      }
-
-      if (!track) return;
-
-      const trackIndex = tracks.indexOf(track);
-      const baseY = track.track_type === 'main_line' ? 100 + trackIndex * 120 : 470 + trackIndex * 40;
-      
-      let trainX: number;
-      if (train.current_station_id) {
-        const isAtStart = track.start_station_id === train.current_station_id;
-        trainX = isAtStart ? 200 : 1050;
-      } else {
-        trainX = 200 + (850 * train.progress_on_track);
-      }
-
-      if (Math.abs(x - trainX) < 25 && Math.abs(y - baseY) < 20) {
-        setHoveredTrain(train.id);
-        foundHover = true;
-        canvas.style.cursor = 'pointer';
-      }
-    });
-
-    if (!foundHover) {
-      setHoveredTrain(null);
-      canvas.style.cursor = 'default';
-    }
-  };
-
-  return (
-    <div className="track-visualization">
-      <canvas 
-        ref={canvasRef}
-        width={1400}
-        height={800}
-        onMouseMove={handleMouseMove}
-        style={{ 
-          border: '2px solid #bdc3c7', 
-          borderRadius: '8px',
-          backgroundColor: '#f8f9fa',
-          boxShadow: '0 4px 6px rgba(0,0,0,0.1)'
-        }}
-      />
-      {hoveredTrain && (
-        <div style={{
-          position: 'absolute',
-          top: '10px',
-          right: '10px',
-          background: 'rgba(44, 62, 80, 0.95)',
-          color: 'white',
-          padding: '12px',
-          borderRadius: '6px',
-          fontSize: '12px',
-          maxWidth: '200px',
-          boxShadow: '0 2px 8px rgba(0,0,0,0.2)'
-        }}>
-          <strong>Train: {trains.find(t => t.id === hoveredTrain)?.name}</strong>
-          <br />
-          Speed: {trains.find(t => t.id === hoveredTrain)?.speed} km/h
-          <br />
-          Status: {trains.find(t => t.id === hoveredTrain)?.status}
-        </div>
-      )}
+  const labels: Array<[number, number]> = [];
+  return <section className="sheet map">
+    <div className="sheet-title">
+      <h2>Track diagram</h2>
+      <select aria-label="Inspect station" value={station?.id || ''} onChange={e => setStationId(e.target.value || null)}>
+        <option value="">Inspect station</option>
+        {stations.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+      </select>
+      <div className="tools">
+        <button aria-label="Zoom out" disabled={view.zoom === 1} onClick={() => zoom(0.8)}>−</button>
+        <button onClick={() => {
+          setView(home);
+          setFitted(!(fitted && view.zoom === 1));
+          viewport.current?.scrollTo(0,0);
+        }}>{fitted && view.zoom === 1 ? 'Actual' : 'Fit'}</button>
+        <button aria-label="Zoom in" disabled={view.zoom === 4} onClick={() => zoom(1.25)}>+</button>
+      </div>
     </div>
-  );
-};
-
-export default TrackVisualization;
+    {station && <div className="station-detail">
+      <strong>{station.name} · {station.platforms.length} platforms</strong>
+      <div className="platforms">
+        {station.platforms.map(p => {
+          const assignments = trains.filter(t => t.current_station_id === station.id && t.allocated_platform_id === p.id);
+          return <div key={p.id}><b>Platform {p.platform_number || p.id}</b> · {p.length} m
+            <small>{p.is_operational === false ? 'Out of service' : assignments.map(t => t.id).join(', ') || 'No train assigned'}</small>
+          </div>;
+        })}
+      </div>
+    </div>}
+    {selected && <p className="segment">{selected.name} · {segment ? segment.name + ' · ' + segment.max_speed + ' km/h limit' : 'No confirmed segment'}</p>}
+    <div className={fitted ? 'map-scroll fitted' : 'map-scroll'} ref={viewport} tabIndex={0}
+      role="region" aria-label="Track diagram. Use arrow keys to pan while zoomed."
+      onKeyDown={event => {
+        if (view.zoom === 1) return;
+        const directions: Record<string,[number,number]> = {
+          ArrowRight: [-50,0], ArrowLeft: [50,0], ArrowUp: [0,50], ArrowDown: [0,-50],
+        };
+        const delta = directions[event.key];
+        if (delta) {
+          event.preventDefault();
+          pan(...delta);
+        }
+      }}>
+      <svg viewBox={'0 0 '+mapWidth+' '+mapHeight} aria-label="Rail network schematic" style={{cursor:view.zoom > 1 ? 'grab' : 'default',touchAction:view.zoom > 1 ? 'none' : 'auto'}}
+        onPointerDown={e => {
+          if (view.zoom === 1 || (e.target as Element).closest('[data-train]')) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = {x:e.clientX, y:e.clientY};
+        }}
+        onPointerMove={e => {
+          if (!drag.current) return;
+          const scale = e.currentTarget.getScreenCTM()?.a || 1;
+          const dx = (e.clientX-drag.current.x)/scale, dy = (e.clientY-drag.current.y)/scale;
+          drag.current = {x:e.clientX, y:e.clientY};
+          pan(dx,dy);
+        }}
+        onPointerUp={() => { drag.current = null; }}
+        onLostPointerCapture={() => { drag.current = null; }}>
+        <g transform={'translate(' + (cx+view.x) + ' ' + (cy+view.y) + ') scale(' + view.zoom + ') translate(' + (-cx) + ' ' + (-cy) + ')'}>
+          {tracks.map(track => {
+            const a = points.get(track.start_station_id), b = points.get(track.end_station_id);
+            if (!a || !b) return null;
+            const dx = b[0]-a[0], dy = b[1]-a[1], width = Math.hypot(dx,dy);
+            const blocks = block_sections.filter(bl => bl.track_id === track.id);
+            const length = blocks.reduce((n, bl) => n+bl.length,0);
+            let start = 0;
+            const signals = track.signals || [];
+            return <g key={track.id} transform={'translate('+a.join(' ')+') rotate('+Math.atan2(dy,dx)*180/Math.PI+')'}>
+              <title>{track.name + ' · ' + track.max_speed + ' km/h'}</title>
+              {track.id === segment?.id && <path d={'M0 0 H'+width} stroke="var(--highlight)" strokeWidth="21" strokeLinecap="round"/>}
+              <path d={'M0 0 H'+width} stroke={track.double_line ? 'var(--rail)' : 'var(--branch)'} strokeWidth={track.double_line ? 10 : 5}/>
+              {track.double_line && <path d={'M0 0 H'+width} stroke="white" strokeWidth="3"/>}
+              {blocks.map(bl => {
+                const x = start;
+                start += length ? width*bl.length/length : width/blocks.length;
+                const state = bl.is_occupied ? 'Occupied' : bl.reserved_for_train_id ? 'Reserved' : 'Clear';
+                return <g key={bl.id}>
+                  <title>{[bl.id,state,bl.occupying_train_id || bl.reserved_for_train_id].filter(Boolean).join(' · ')}</title>
+                  <path d={'M'+x+' 0 H'+start} stroke={bl.is_occupied ? '#db591c' : bl.reserved_for_train_id ? '#8657cf' : 'transparent'}
+                    strokeDasharray={state === 'Reserved' ? '8 3' : undefined} strokeWidth="12"/>
+                  <path d={'M'+x+' -8 v16'} stroke="var(--ink)" strokeWidth="2"/>
+                </g>;
+              })}
+              {signals.map((s,i) => <g key={s.id} transform={'translate('+(18+(width-36)*i/Math.max(1,signals.length-1))+' -19)'}>
+                <title>{s.id + ' · ' + s.aspect + ' · ' + s.position + ' m'}</title>
+                <path d="M0 0v12" stroke="var(--muted)" strokeWidth="2"/>
+                <circle r="6" stroke="var(--ink)" strokeWidth="2" fill={s.aspect === 'green' ? '#40e6aa' : s.aspect === 'red' ? '#ff6767' : '#ffca57'}/>
+              </g>)}
+            </g>;
+          })}
+          {stations.map(s => {
+            const [x,y] = points.get(s.id)!;
+            const branch = y > 126;
+            const offset = branch ? (x+226 < mapWidth ? 135 : -135) : 0;
+            const name = s.name.replace(' Junction','');
+            return <g key={s.id} className="station" transform={'translate('+x+' '+y+')'}
+              onClick={() => setStationId(stationId === s.id ? null : s.id)}>
+              <title>{s.name + ' · Inspect platforms'}</title>
+              <circle r="12" fill="white" stroke={s.id === stationId ? '#0eaa87' : '#163959'} strokeWidth="5"/>
+              <circle r="4" fill="#109686"/>
+              <text x={offset} y={branch ? 0 : -58} fontSize="17" fontWeight="700">{name.length > 18 ? name.slice(0,16)+'…' : name}</text>
+              <text x={offset} y={branch ? 20 : -37} fontSize="13" fill="var(--muted)">{s.station_code || s.id}</text>
+            </g>;
+          })}
+          {[...markers].map(([point,group]) => {
+            const t = group.find(row => row.id === selectedTrain) || group[0];
+            const track = byTrack.get(t.current_track_id || '');
+            const [x,y] = point.split(',').map(Number);
+            const branch = tracks.find(l => l.track_type !== 'main_line' &&
+              (l.start_station_id === t.current_station_id || l.end_station_id === t.current_station_id));
+            const other = branch && points.get(branch.start_station_id === t.current_station_id ? branch.end_station_id : branch.start_station_id);
+            const labelX = other && y === 126 ? Math.max(60-x, Math.min(mapWidth-60-x, other[0] > x ? -65 : 65)) : 0;
+            let labelY = 28;
+            while (labels.some(([lx,ly]) => Math.abs(lx-x-labelX) < 110 && Math.abs(ly-y-labelY) < 32)) {
+              labelY += 34;
+              if (labelY + y > mapHeight-35) { labelY = 28; break; }
+            }
+            labels.push([x + labelX, y + labelY]);
+            const direction = track && t.next_station_id ? (t.next_station_id === track.start_station_id ? '← ' : '→ ') : '';
+            return <g key={t.id} className="train-marker" data-train={t.id} style={{transform:'translate('+x+'px,'+y+'px)'}}
+              onClick={() => onTrainSelect(selectedTrain === t.id ? group[(group.indexOf(t)+1)%group.length].id : t.id)}>
+              <title>{group.map(row => row.name + ' · ' + Math.round(row.speed) + ' km/h').join(', ')}</title>
+              {track && <circle r="6" fill="#1559af" stroke="white" strokeWidth="2"/>}
+              <path d={'M0 8L'+labelX+' '+(labelY+7)} stroke="#1260bd" strokeWidth="2" />
+              <rect x={labelX-54} y={labelY} width="108" height="30" rx="7" fill={selectedTrain === t.id ? '#007b6c' : '#1559af'} stroke="white" strokeWidth="2"/>
+              <text x={labelX} y={labelY+20} fontSize="14" fontWeight="700" fill="white">{direction}{t.id.slice(0,9)}{group.length > 1 && ' +' + (group.length-1)}</text>
+            </g>;
+          })}
+        </g>
+      </svg>
+    </div>
+    <div className="legend"><span>━━ Main line</span><span>─ Freight / siding</span><span>▰ Occupied</span><span>┅ Reserved</span><span>○ Signal</span>{segment && <span>━ Selected segment</span>}</div>
+  </section>;
+}

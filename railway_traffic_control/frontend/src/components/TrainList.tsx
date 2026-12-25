@@ -1,162 +1,113 @@
-import React from 'react';
-import { Train, Conflict } from '../types';
+﻿import { useState, useEffect } from 'react';
+import { RailwayAPI, extractApiError } from '../services/api';
+import Timetable from './Timetable';
+import type { EditJourney } from './AddTrainModal';
+import type { Conflict, Train, Infrastructure, TrainSchedule } from '../types';
 
 interface Props {
   trains: Train[];
+  infrastructure: Infrastructure;
   selectedTrain: string | null;
-  onTrainSelect: (trainId: string) => void;
-  onSpeedChange: (trainId: string, speed: number) => void;
+  onTrainSelect: (id: string) => void;
+  onSpeedChange: (id: string, speed: number) => void;
+  start: (id: string) => void;
+  stop: (id: string) => void;
+  remove: (id: string) => void;
+  enabled: boolean;
+  scheduleVersion: number;
+  simulationTime?: string;
+  edit: (journey: EditJourney) => void;
 }
 
-const TrainList: React.FC<Props> = ({ trains, selectedTrain, onTrainSelect, onSpeedChange }) => {
-  if (trains.length === 0) {
-    return (
-      <div className="train-list">
-        <h3>🚆 Active Trains</h3>
-        <div className="train-list-content">
-          <div className="no-trains">
-            <p>No trains in the system</p>
-            <small>Add a train to get started</small>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="train-list">
-      <h3>🚆 Active Trains ({trains.length})</h3>
-      <div className="train-list-content">
-        {trains.map(train => {
-          const isArrived = train.status === 'arrived';
-          return (
-            <div 
-              key={train.id}
-              className={`train-item ${selectedTrain === train.id ? 'selected' : ''} ${train.type}`}
-              onClick={() => onTrainSelect(train.id)}
-            >
-              <div className="train-header">
-                <span className="train-name">{train.name || train.train_number}</span>
-                <span className={`train-type ${train.type}`}>{train.type}</span>
-              </div>
-              
-              <div className="train-details">
-                <div className="detail-row">
-                  <span>Priority</span>
-                  <span className="priority-badge">★ {train.priority}</span>
-                </div>
-                <div className="detail-row">
-                  <span>Speed</span>
-                  <span className="speed-value">{Math.round(train.speed)} / {train.max_speed} km/h</span>
-                </div>
-                
-                <div className="speed-control">
-                  <input 
-                    type="range" 
-                    min="0" 
-                    max={train.max_speed}
-                    value={train.speed}
-                    disabled={isArrived}
-                    onChange={(e) => onSpeedChange(train.id, parseFloat(e.target.value))}
-                    onClick={(e) => e.stopPropagation()}
-                    className="speed-slider"
-                  />
-                </div>
-              </div>
-              
-              <div className="train-status">
-                <span className={`status-badge ${train.status}`}>
-                  {train.status === 'running' ? '● Running' :
-                   train.status === 'stopped' ? '○ Stopped' :
-                   train.status === 'emergency_stop' ? '⚠ Emergency' :
-                   train.status.replace('_', ' ')}
-                </span>
-                {train.delay_minutes > 0 && (
-                  <span className="delay-badge">+{train.delay_minutes} min</span>
-                )}
-              </div>
-              
-              <div className="train-actions">
-                <button 
-                  className="action-btn stop"
-                  disabled={isArrived}
-                  onClick={(e) => { e.stopPropagation(); onSpeedChange(train.id, 0); }}
-                >
-                  ⏹ Stop
-                </button>
-                <button 
-                  className="action-btn go"
-                  disabled={isArrived}
-                  onClick={(e) => { e.stopPropagation(); onSpeedChange(train.id, train.max_speed * 0.8); }}
-                >
-                  ▶ Go
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+function Inspector({ train, actions }: { train: Train; actions: Props }) {
+  const [target, setTarget] = useState<number | null>(null);
+  const [schedule,setSchedule] = useState<TrainSchedule>();
+  const [error,setError] = useState('');
+  const [retry,setRetry] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    setError('');
+    setSchedule(undefined);
+    RailwayAPI.getSchedule(train.id, request.signal).then(result => {
+      if (!request.signal.aborted) setSchedule(result);
+    }).catch(err => {
+      if (!request.signal.aborted) setError(extractApiError(err,'Could not load timetable.'));
+    });
+    return () => request.abort();
+  }, [train.id,train.current_station_id,train.current_track_id,train.next_station_id,actions.scheduleVersion,actions.enabled,retry]);
+  const running = train.status === 'running';
+  const arrived = train.status === 'arrived';
+  const first = schedule?.stops[0];
+  const beforeDeparture = first && !first.actual_departure && train.current_station_id === first.station_id;
+  const remaining = first && actions.simulationTime
+    ? Math.ceil((Date.parse(first.planned_departure) - Date.parse(actions.simulationTime))/1000) : 0;
+  return <div className="inspector">
+    <p>{train.type} · Priority {train.priority} · {train.length} m · Max {train.max_speed} km/h</p>
+    {beforeDeparture && remaining > 0 && <p role="status">
+      {running ? 'Waiting for departure' : 'Start to enable departure'} · {Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')} remaining
+    </p>}
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (target !== null) actions.onSpeedChange(train.id, target);
+      setTarget(null);
+    }}>
+      <label>Speed (km/h)
+        <input type="number" min={0} max={train.max_speed} required placeholder={String(Math.round(train.speed))}
+          value={target ?? ''} disabled={!actions.enabled || arrived}
+          onChange={event => setTarget(event.target.value === '' ? null : Number(event.target.value))} />
+      </label>
+      <button disabled={!actions.enabled || arrived || target === null}>Set speed</button>
+    </form>
+    <div className="tools">
+      <button disabled={!actions.enabled || arrived} onClick={() => (running ? actions.stop : actions.start)(train.id)}>
+        {arrived ? 'Arrived' : running ? 'Stop train' : 'Start train'}
+      </button>
+      {schedule && beforeDeparture && train.status === 'stopped' &&
+        <button disabled={!actions.enabled} onClick={() => actions.edit({train,schedule})}>Edit journey</button>}
+      <button className="danger" disabled={!actions.enabled} onClick={() => {
+        if (window.confirm('Delete ' + train.name + '?')) actions.remove(train.id);
+      }}>Delete</button>
     </div>
-  );
-};
-
-export default TrainList;
-
-interface ConflictAlertsProps {
-  conflicts: Conflict[];
-  recommendations: any[];
+    {error && <p role="alert">{error} <button onClick={() => setRetry(retry+1)}>Retry</button></p>}
+    {schedule && <Timetable stations={actions.infrastructure.stations} schedule={schedule}/>}
+  </div>;
 }
 
-export const ConflictAlerts: React.FC<ConflictAlertsProps> = ({ conflicts }) => {
-  return (
-    <div className="conflict-alerts">
-      <h3>
-        ⚠️ Alerts
-        {conflicts.length > 0 && (
-          <span style={{
-            marginLeft: '8px',
-            background: '#fee2e2',
-            color: '#dc2626',
-            padding: '2px 8px',
-            borderRadius: '100px',
-            fontSize: '0.75rem',
-            fontWeight: 600
-          }}>
-            {conflicts.length}
-          </span>
-        )}
-      </h3>
-      <div className="conflict-alerts-content">
-        {conflicts.length === 0 ? (
-          <div className="no-conflicts">
-            <p>All systems operational</p>
-            <small style={{ color: '#6b7280' }}>No conflicts detected</small>
-          </div>
-        ) : (
-          conflicts.map(conflict => (
-            <div key={conflict.id} className="conflict-item">
-              <div className="conflict-header">
-                <span className="conflict-type">{conflict.type.replace('_', ' ')}</span>
-                <span className={`severity ${conflict.severity}`}>{conflict.severity}</span>
-              </div>
-              <div className="conflict-description">{conflict.description}</div>
-              <div className="trains-involved">
-                <strong>Affected:</strong> {conflict.trains_involved.join(', ')}
-              </div>
-              {conflict.resolution_options && conflict.resolution_options.length > 0 && (
-                <details className="resolution-options">
-                  <summary>View Solutions</summary>
-                  <ul className="resolution-list">
-                    {conflict.resolution_options.map((option, index) => (
-                      <li key={index}>{option}</li>
-                    ))}
-                  </ul>
-                </details>
-              )}
-            </div>
-          ))
-        )}
-      </div>
+export default function TrainList(props: Props) {
+  const [query, setQuery] = useState('');
+  const { trains, selectedTrain, infrastructure } = props;
+  const matches = trains.filter(t => [t.id, t.train_number, t.name, t.type].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const selected = trains.find(t => t.id === selectedTrain);
+  const rows = selected ? [selected, ...matches.filter(t => t !== selected)] : matches;
+  return <section className="sheet roster">
+    <div className="sheet-title"><h2>Train roster</h2><span>{trains.length} total</span></div>
+    <input type="search" aria-label="Search trains" placeholder="Search by name, number or type" value={query} onChange={e => setQuery(e.target.value)} />
+    <div className="rows" key={selectedTrain}>
+      {rows.map(t => {
+        const active = selectedTrain === t.id;
+        const location = infrastructure.stations.find(s => s.id === t.current_station_id)?.name
+          || infrastructure.tracks.find(line => line.id === t.current_track_id)?.name || 'Unassigned';
+        return <article key={t.id}>
+          <button className="train-row" aria-expanded={active} onClick={() => props.onTrainSelect(t.id)}>
+            <span><strong>{t.name || t.id}</strong><small>{t.train_number || t.id} · {location}</small></span>
+            <span><b>{Math.round(t.speed)} km/h</b><small className={t.status}>{t.status === 'running' && t.current_station_id ? 'Waiting' : t.status.replace(/_/g,' ')}{t.delay_minutes > 0 && ' +' + t.delay_minutes + ' min'}</small></span>
+          </button>
+          {active && <Inspector train={t} actions={props} />}
+        </article>;
+      })}
+      {!matches.length && <p className="empty">{trains.length ? 'No matching trains' : 'Add a train to get started.'}</p>}
     </div>
-  );
-};
+  </section>;
+}
+
+export function ConflictAlerts({ conflicts }: { conflicts: Conflict[] }) {
+  return <section className="sheet alerts">
+    <div className="sheet-title"><h2>Conflict monitor</h2><span>{conflicts.length} active</span></div>
+    {!conflicts.length && <p className="empty">No conflicts detected in the latest update.</p>}
+    {conflicts.map(c => <details key={c.id}>
+      <summary>{c.severity} · {c.type.replace(/_/g, ' ')} · {c.trains_involved.join(', ')}</summary>
+      <p>{c.description}</p>
+      {c.resolution_options?.map(option => <p key={option}>{option}</p>)}
+    </details>)}
+  </section>;
+}

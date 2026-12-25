@@ -1,5 +1,7 @@
 # Railway Traffic Control System
 
+The rework combines simulation, dispatch assistance and an operations console. Read the [product requirements](docs/PRD.md) for scope and the [implementation plan](docs/IMPLEMENTATION_PLAN.md) for current progress and verification.
+
 Real-time railway traffic control, signaling simulation, optimization, and operational replay system built with FastAPI, React + TypeScript, SQLite checkpoints, and OR-Tools CP-SAT.
 
 ## Architecture
@@ -20,7 +22,7 @@ Railway-Management-Assistance/
     │   └── test_suite.py           # Unified backend test suite
     └── frontend/
         ├── package.json
-        └── src/                    # React + TypeScript canvas visualization, dispatch & replay UI
+        └── src/                    # React + TypeScript SVG visualization, dispatch & replay UI
 ```
 
 ## Features
@@ -56,8 +58,9 @@ Pop-Location
 Remove-Item -ErrorAction SilentlyContinue $env:RAILWAY_DB
 $env:RAILWAY_DB = $prevDb
 
-# Frontend typecheck + production bundle
+# Frontend tests, typecheck and production bundle
 Push-Location railway_traffic_control\frontend
+npm test
 npm run build
 Pop-Location
 ```
@@ -76,6 +79,22 @@ Pop-Location
 - **Dashboard**: `http://localhost:5173`
 - **API Docs**: `http://localhost:8000/docs`
 - **WebSocket Stream**: `ws://localhost:8000/ws`
+
+For a different backend, set `VITE_BACKEND_ORIGIN=https://your-host.example` in `railway_traffic_control/frontend/.env.local` before starting Vite or building. Use an origin without a path. The client derives `/api` and `/ws` from it and selects WSS for HTTPS. The backend must allow the frontend origin.
+
+## Planning a simulated journey
+
+Choose **Add train**, enter the service details and select **Choose route**. Pick an origin and destination, optionally choose a via station and an origin platform, then select **Preview journey**. Review the stops and select **Create train**. The new train opens in **Trains**.
+
+Use **Edit journey** before the first departure. Departure minutes count from the simulation clock when saved. Select **Start train** to enable departure. Use **Infrastructure** to close or reopen unoccupied platforms.
+
+## Comparing dispatch plans
+
+Open **Dispatch**, choose a method to review and select **Run comparison**. All four methods use the same simulation snapshot. Inspect the train rows for holds, detours, projected delays and station sequences. Selecting a train opens its timetable.
+
+Use **Reject plan** to discard the proposed changes or **Approve plan** followed by **Confirm approval** to apply them. Proposals expire after 15 simulated minutes. If the network or timetable changes, compare again. **Recent proposals** reopens plans for the current run.
+
+**Evaluate history** measures delay model error on held-out simulation runs. It requires matched departures and arrivals from at least two non-overlapping runs. The dispatch table uses the simulator’s delay estimates independently of model evaluation.
 
 ## License
 

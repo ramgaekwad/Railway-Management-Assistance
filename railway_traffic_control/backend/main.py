@@ -408,20 +408,26 @@ async def update_weather(weather_data: dict):
     controller.update_weather(weather)
     return {"success": True, "weather": weather.to_dict()}
 
-class NewTrain(BaseModel):
+class JourneyPlan(BaseModel):
+    end_station_id: str
+    via_station_id: Optional[str] = None
+    dwell_seconds: int = Field(default=60, ge=0, le=3600)
+    departure_minutes: int = Field(default=0, ge=0, le=1440)
+    platform_id: Optional[str] = None
+
+
+class NewTrain(JourneyPlan):
     id: str = Field(min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
     train_number: str = Field(min_length=1)
     name: str = ""
     start_station_id: str
-    end_station_id: str
     max_speed: float = Field(default=120, ge=1, le=500)
     train_type: TrainType = TrainType.EXPRESS
     priority: int = Field(default=5, ge=1, le=10)
     rolling_stock_id: Optional[str] = None
 
 
-@app.post("/api/trains/add")
-async def add_train(data: NewTrain):
+def new_train(data: NewTrain):
     if data.id in controller.trains:
         raise HTTPException(409, "Train ID already exists")
     rs = None
@@ -429,7 +435,7 @@ async def add_train(data: NewTrain):
         rs = rolling_stock_catalog.get(data.rolling_stock_id)
         if not rs:
             raise HTTPException(422, f"Unknown rolling_stock_id: {data.rolling_stock_id}")
-    train = Train(
+    return Train(
         id=data.id,
         train_number=data.train_number,
         name=data.name or f"Train {data.train_number}",
@@ -441,11 +447,88 @@ async def add_train(data: NewTrain):
         mass=(rs.mass / 1000.0) if rs else 800.0,
         rolling_stock_id=data.rolling_stock_id,
     )
+
+
+def prepare_journey(train: Train, data: JourneyPlan):
     try:
-        controller.plan_trip(train, data.end_station_id)
+        schedule = controller.build_schedule(train, data.end_station_id, data.via_station_id,
+                                             data.dwell_seconds, data.departure_minutes)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    station = controller.stations[train.current_station_id]
+    platform = None
+    if data.platform_id:
+        platform = next((p for p in station.platforms if p.id == data.platform_id), None)
+        if not platform:
+            raise HTTPException(422, "Select a platform at the origin station")
+        candidate = copy.copy(platform)
+        if candidate.current_occupancy and candidate.current_occupancy.train_id == train.id:
+            candidate.current_occupancy = None
+        if not candidate.can_accommodate_train(train.length, train.train_type.value, world_simulator.clock.current_time):
+            raise HTTPException(409, "Platform unavailable or incompatible with the train type or length")
+        schedule.stops[0].platform_id = platform.id
+    return schedule, platform
+
+
+def editable_train(train_id: str):
+    train = controller.trains.get(train_id)
+    if not train:
+        raise HTTPException(404, "Train not found")
+    if (train.status != TrainStatus.STOPPED or train.current_track_id or train.leg_index != 0
+            or controller.schedules[train_id].stops[0].actual_departure):
+        raise HTTPException(409, "Only a stopped train at its original departure station can be edited")
+    return train
+
+
+def save_journey(train, schedule, platform):
+    controller.release_platform_for_train(train.id)
     controller.trains[train.id] = train
+    controller.schedules[train.id] = schedule
+    train.next_station_id = schedule.stops[1].station_id
+    if platform:
+        controller.assign_platform(train, platform, schedule.stops[0].planned_departure)
+
+
+@app.post("/api/v2/trains/preview")
+async def preview_train(data: NewTrain):
+    train = new_train(data)
+    schedule, _ = prepare_journey(train, data)
+    return {"train": train.to_dict(), "schedule": schedule.to_dict()}
+
+
+@app.post("/api/v2/trains/{train_id}/preview")
+async def preview_edit(train_id: str, data: JourneyPlan):
+    train = editable_train(train_id)
+    schedule, _ = prepare_journey(train, data)
+    return {"train": train.to_dict(), "schedule": schedule.to_dict()}
+
+
+@app.patch("/api/trains/{train_id}/schedule")
+async def edit_schedule(train_id: str, data: JourneyPlan):
+    train = editable_train(train_id)
+    schedule, platform = prepare_journey(train, data)
+    save_journey(train, schedule, platform)
+    controller.bump_revision()
+    controller.emit_event("route_changed", train.id, {
+        "station_sequence": [s.station_id for s in schedule.stops], "schedule": schedule.to_dict(),
+    })
+    await manager.broadcast({"type": "schedule_changed", "train_id": train.id})
+    return {"train": train.to_dict(), "schedule": schedule.to_dict()}
+
+
+@app.get("/api/schedules/{train_id}")
+async def get_schedule(train_id: str):
+    schedule = controller.schedules.get(train_id)
+    if not schedule:
+        raise HTTPException(404, "Schedule not found")
+    return schedule.to_dict()
+
+
+@app.post("/api/trains/add")
+async def add_train(data: NewTrain):
+    train = new_train(data)
+    schedule, platform = prepare_journey(train, data)
+    save_journey(train, schedule, platform)
     controller.bump_revision()
     controller.emit_event(
         "train_added",
@@ -636,6 +719,8 @@ async def update_platform_infrastructure(station_id: str, platform_id: str, data
     platform = next((p for p in station.platforms if p.id == platform_id), None)
     if not platform:
         raise HTTPException(404, "Platform not found")
+    if not data.is_operational and platform.current_occupancy:
+        raise HTTPException(409, "An occupied platform cannot be taken out of service")
     platform.is_operational = data.is_operational
     controller.bump_revision()
     controller.emit_event(
@@ -643,6 +728,7 @@ async def update_platform_infrastructure(station_id: str, platform_id: str, data
         platform_id,
         {"station_id": station_id, "is_operational": data.is_operational, "station": station.to_dict()},
     )
+    await manager.broadcast({"type": "infrastructure_changed"})
     return {"success": True, "platform": platform.to_dict()}
 
 
@@ -1007,7 +1093,7 @@ def _build_what_if_proposal_from_comparison(
         "recommended_method": method,
         "executed_method": chosen_result["executed_method"],
         "solver_status": chosen_result["status"],
-        "is_executable": False if stale_during_solve else bool(chosen_result["is_executable"]),
+        "is_executable": bool(scenario.services and not stale_during_solve and chosen_result["is_executable"]),
         "stale_reason": "Network state changed while comparison ran" if stale_during_solve else None,
         "created_at": now_dt.isoformat(),
         "expires_at": (now_dt + timedelta(minutes=15)).isoformat(),
@@ -1294,6 +1380,24 @@ async def list_dispatch_proposals():
         else:
             items.append(prop)
     return {"proposals": items}
+
+
+@app.get("/api/v2/dispatch/proposals/{proposal_id}/review")
+async def review_proposal(proposal_id: str):
+    """Lightweight read-only status for reviewers, including decisions by other viewers."""
+    proposal = dispatch_proposals.get(proposal_id)
+    if not proposal:
+        raise HTTPException(404, "Proposal unavailable. Run a new comparison.")
+    status = proposal["status"]
+    reason = proposal.get("stale_reason")
+    if status == "pending_approval":
+        if proposal.get("provenance") != "v2" or proposal.get("target") != "live_state":
+            return {"status": "read_only", "reason": "Only current live proposals can be applied."}
+        if world_simulator.clock.current_time > datetime.fromisoformat(proposal["expires_at"]):
+            status, reason = "stale", "The comparison expired on the simulation clock."
+        elif proposal.get("snapshot_signature") != compute_scenario_signature(controller):
+            status, reason = "stale", "The timetable or network changed after the comparison."
+    return {"status": status, "reason": reason}
 
 
 @app.post("/api/v2/dispatch/proposals/{proposal_id}/approve")

@@ -10,6 +10,7 @@ export interface Station {
 
 export interface Platform {
   id: string;
+  is_operational?: boolean;
   platform_number?: string;
   length: number;
   track_id: string;
@@ -78,6 +79,8 @@ export interface Train {
   type: string;
   priority: number;
   current_station_id: string | null;
+  allocated_platform_id?: string | null;
+  next_station_id?: string | null;
   current_track_id: string | null;
   current_block_section_id?: string | null;
   progress_on_track: number;
@@ -110,7 +113,26 @@ export interface ScheduleStop {
   dwell_time: number;
 }
 
+export interface TrainDraft {
+  id: string;
+  train_number: string;
+  name: string;
+  train_type: string;
+  priority: number;
+  max_speed: number;
+  rolling_stock_id?: string;
+  start_station_id: string;
+  end_station_id: string;
+  via_station_id?: string;
+  platform_id?: string;
+  departure_minutes: number;
+  dwell_seconds: number;
+}
+
 export interface TrainSchedule {
+  via_station_id?: string;
+  scheduled_distance: number;
+  scheduled_duration: number;
   id: string;
   train_id: string;
   route_name: string;
